@@ -37,63 +37,26 @@ REQUIREMENTS: dict[str, list[tuple[str, str, str, int, bool]]] = {
         ("title", "论文题目", "text", 6, True),
         ("literature_query", "检索式（英文关键词）", "text", 8, True),
     ],
-    "system_design": [
+    "theory": [
         ("title", "论文题目", "text", 6, True),
-        ("system_spec", "系统设计说明（system_spec）", "any", 1, True),
-        ("system_spec.summary", "系统一句话概述", "text", 40, True),
-        ("system_spec.tech_stack", "技术栈", "list", 3, True),
-        ("system_spec.requirements.functional", "功能性需求", "list", 3, True),
-        ("system_spec.requirements.non_functional", "非功能性需求", "list", 2, False),
-        ("system_spec.architecture.layers", "架构分层", "list", 2, True),
-        ("system_spec.modules", "模块清单", "list", 3, True),
-        ("system_spec.modules[].responsibility", "各模块职责", "filled_items", 3, True),
-        ("system_spec.validation", "验证与测试安排", "any", 1, True),
-        ("system_spec.validation.test_cases", "可核验的测试用例", "list", 2, False),
-    ],
-    "case_study": [
-        ("title", "论文题目", "text", 6, True),
-        ("case_spec", "案例材料（case_spec）", "any", 1, True),
-        ("case_spec.subject", "案例对象", "text", 4, True),
-        ("case_spec.background", "案例背景", "text", 40, True),
-        ("case_spec.phenomenon", "要解释的现象或问题", "text", 20, True),
-        ("case_spec.framework", "分析框架", "text", 6, True),
-        ("case_spec.materials", "资料清单", "list", 2, True),
-        ("case_spec.analysis_points", "分析维度", "list", 2, False),
-    ],
-    "technical_report": [
-        ("title", "论文题目", "text", 6, True),
-        ("project_spec", "项目材料（project_spec）", "any", 1, True),
-        ("project_spec.background", "项目背景", "text", 30, True),
-        ("project_spec.objectives", "建设目标", "list", 2, True),
-        ("project_spec.scope", "建设范围（含不做什么）", "text", 15, True),
-        ("project_spec.work_items", "实施工作项", "list", 3, True),
-        ("project_spec.deliverables", "交付物", "list", 2, True),
-        ("project_spec.acceptance", "验收标准", "list", 2, True),
-        ("project_spec.issues", "实施中遇到的问题", "list", 1, False),
-    ],
-    "research_proposal": [
-        ("title", "论文题目", "text", 6, True),
-        ("proposal_spec", "研究方案（proposal_spec）", "any", 1, True),
-        ("proposal_spec.background", "研究背景", "text", 30, True),
-        ("proposal_spec.questions", "研究问题", "list", 2, True),
-        ("proposal_spec.content", "研究内容", "list", 2, True),
-        ("proposal_spec.methods", "研究方法", "list", 2, True),
-        ("proposal_spec.schedule", "进度安排", "list", 2, True),
-        ("proposal_spec.feasibility", "可行性说明", "text", 10, False),
+        ("theory_spec", "理论研究素材", "any", 1, True),
+        ("theory_spec.theory_source", "理论来源与依据", "text", 20, True),
+        ("theory_spec.core_propositions", "核心命题", "list", 2, True),
+        ("theory_spec.key_concepts", "核心概念及定义", "list", 2, True),
+        ("theory_spec.key_concepts[].term", "概念名称", "filled_items", 2, True),
+        ("theory_spec.key_concepts[].definition", "概念定义", "filled_items", 2, True),
+        ("theory_spec.reasoning_path", "推演路径", "list", 2, True),
+        ("theory_spec.scope", "适用范围与边界", "text", 20, True),
     ],
 }
 
+
+
 # 每种类型「最该补」的那一块，用于给出一句方向性建议
 _CRITICAL_BLOCK = {
-    "system_design": ("system_spec", "把技术栈、功能需求、架构分层、模块职责写全，"
-                                    "模型才能写出一篇具体的设计文，而不是通用套话"),
-    "case_study": ("case_spec", "补上案例对象、背景、现象、分析框架与资料清单，"
-                                "案例研究的分量全在这块素材上"),
-    "technical_report": ("project_spec", "补上目标、范围、工作项、交付物与验收标准，"
-                                         "工程报告的说服力来自可核验的过程"),
-    "research_proposal": ("proposal_spec", "补上研究问题、内容、方法与进度，"
-                                           "开题报告的评审重点就是这几项"),
+    "theory": ("theory_spec", "补齐理论来源、核心命题、概念定义、推演路径与适用边界"),
 }
+
 
 
 def _get(spec: dict, path: str):

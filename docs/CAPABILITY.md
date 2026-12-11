@@ -166,85 +166,46 @@ transformers 5.22.1 / networkx 3.7 / xlrd 2.0.2。
 本系统目前能替人完成的是「实验 + 数据分析 + 成文」这一段，
 不是「需求、设计、实现、部署」那一段。
 
-## 十、论文类型可插拔：一种引擎，六种论文形态（2026-11-09 新增）
+## 十、三类论文：保留实验链路，区分文献与理论素材
 
-§9.5 指出的核心痛点——「系统/设计型本科毕设做不了」——已通过可插拔论文类型解决。
-入口统一为 `--paper-type`（网页端在「论文类型」下拉里提供），所有类型共享同一套
-`plan → literature →（可选）experiment → write → eval → gates` 流水线，
-只替换「写稿」这一个节点。
+新流程只接受三类，`plan` / `run` / `from_title` 与网页使用相同注册表：
 
-| `paper_type` | 形态 | 跑实验 | 章节骨架 | 零编造来源 |
-|---|---|---|---|---|
-| `method_comparison` | 方法对比型实证 | 是 | 8 章实证骨架 | 实验 JSON 的真实指标 |
-| `survey` | 文献综述型 | 否 | 绪论→检索方法→分类框架→研究现状→趋势争论→开放问题→结论 | `01_literature.json` 真实文献 |
-| `system_design` | 系统/软件设计型 | 否 | 绪论→需求→架构→模块→关键技术→验证→结论 | `system_spec` |
-| `case_study` | 案例研究型 | 否 | 绪论→理论回顾→研究设计→案例背景→案例分析→讨论启示→结论 | `case_spec` + 文献 |
-| `technical_report` | 工程实践报告型 | 否 | 概述→需求约束→方案设计→实施过程→结果验证→问题改进→总结 | `project_spec` + 文献 |
-| `research_proposal` | 研究方案设计型（开题） | 否 | 背景意义→研究现状→问题目标→内容方法→技术路线→进度成果→结语 | `proposal_spec` + 文献 |
+| 内部 key | 显示名与定义 | 实验与素材 |
+|---|---|---|
+| `method_comparison` | 实证研究型：①样本与数据收集 ②调查对象的基本情况 ③数据分析 | **实证研究型沿用实验流水线，素材为可选补充**。实验引擎、真实指标、八章实证骨架与实验有效硬门保持原样；可选 `empirical_spec` 只进入写作事实前缀，不覆盖实验结果。 |
+| `survey` | 综述型：对某一领域或某一问题的研究进展进行全面、系统的评价和概括 | 只用检索到的真实文献，不读取用户素材；原七章骨架保留。 |
+| `theory` | 理论研究型：以阐述某一学科理论、方法、原理为主要目的，具有抽象性和普遍性 | 非实验型；必须提供 `theory_spec`，含 `theory_source`、`core_propositions`、`key_concepts`（term/definition）、`reasoning_path`、`scope`。 |
 
-六种形态里只有 `method_comparison` 需要跑确定性实验，其余五种都是
-「作者提供素材 → 按骨架成文」，素材由 `spec` 里的对应字段承载。
-
-### 10.1 架构：类型是一份声明，不是一个函数
-
-旧做法（v3 早期）是「每加一种类型就写一个 builder」，加两种之后
-`generate_paper.py` 就开始复制粘贴。现在改成两层配置 + 一个统一构建器：
-
-1. **章节骨架**：`paper/thesis_template.py` 的 `PAPER_TYPES`
-   ——章节标题、编号、`requires_experiment`、默认 task_type。
-2. **写作规格**：`paper/paper_type_specs.py` 的 `TYPE_SPECS`
-   ——素材来源（`literature` / `spec_block`）、分批提示词、字段别名、
-   确定性兜底文案、附加小节（独立见解 / 研究局限）。
-3. **统一构建器**：`generate_paper._build_non_experimental`
-   ——读素材 → 分批调 LLM → **字段级兜底合并** → 拼装 → 收尾写 md/docx。
-
-所以现在**新增一种类型只改两处**：注册 `chapters` + 登记一份 `TYPE_SPECS`。
-不需要写 builder，不需要动 `eval_agent.py`，不需要动闸门——它们都从注册表读。
-
-### 10.2 素材从哪来：`--spec-extra`
+理论研究六章为：绪论 → 概念界定与理论基础 → 理论框架与核心命题 → 推演与论证 → 讨论与适用边界 → 结论。
+不得把给定命题当作已获证明的事实，不得虚构数字、理论证明或实验结论。模型不可用时只输出标记明确的骨架，仍由质量闸门拒绝不完整交付。
 
 ```bash
-python auto_research.py plan --topic "某高校教务数据中台建设" \
-    --paper-type technical_report --out out_t     --spec-extra my_project.json
+python auto_research.py plan --topic "某领域研究进展" --paper-type survey --out out_survey
+python auto_research.py run --spec my_theory_spec.json --paper-type theory --out out_theory
+# 默认实验链路不变；可选补充材料用 {"material": {"sample_and_data_collection":"...", "subject_profile":"...", "data_analysis":"..."}}
+python auto_research.py run --spec examples/spec_demo_heart.json --out out_heart
+python auto_research.py run --spec examples/spec_demo_heart.json --spec-extra empirical_material.json --out out_heart_material
 ```
 
-`my_project.json` 形如 `{"material": {...}}`：含 `material` 字段时，按该类型声明的
-`spec_block` 挂到 `system_spec` / `case_spec` / `project_spec` / `proposal_spec`；
-其余顶层键直接并入 spec。网页端对应「类型素材（JSON）」文本框，带「填入示例模板」。
+`theory_spec` 可直接置于任务规格中，也可通过 `--spec-extra` 的 `material` 挂载；实证型对应 `empirical_spec`。综述型忽略用户素材。
+已移除的四类只用于历史产物展示，不是新建选项；命令行和运行入口会拒绝旧类型。
+类型自检：`python paper/paper_type_specs.py`；非实验型演示：`python verify_multitype.py --types survey,theory`。
+模型写作与实验执行均保留原有事实约束；综述/理论的非实验分流按注册表判断。
 
-### 10.3 类型感知的三处（都从注册表继承，不再硬编码）
+### 10.1 写作与校验
 
-- **实验跳过**：`run_task` 对非实验型写一份标记 `paper_type` 的 `03_experiment.json`
-  桩，不调用分析引擎。
-- **闸门 G01**：按 `thesis_template.is_experimental()` 豁免实验产物硬门；
-  G04（零编造）照常生效，事实基础换成该类型声明的素材。
-- **评审**：`eval_agent.check_structure` 由 `chapters_for(paper_type)` 生成核心章节集；
-  `_ground_truth_for` 按 `spec_block` 取事实基础。新增类型自动获得正确评分口径。
+`survey` 和 `theory` 使用现有 `_build_non_experimental`；`method_comparison` 保留原构建路径。
+理论素材完整性在运行与写作前检查，评审依据“理论依据 / 核心命题 / 推演论证 / 抽象性与适用边界”。
+实证型仍按基线、方差、消融、显著性和真实实验产物评审；可选素材不替代实验。
+非实验型豁免取自注册表，G04 零编造及其他质量门仍有效。
 
-### 10.4 降级策略：宁可拒绝交付，也不编
+### 10.2 验证
 
-- LLM 不可用 → 确定性骨架（结构完整、但字数与「非模板」两道门会**正确地拒绝交付**）。
-- 某一批写作失败 → 只回填该批字段，前两批成果保留，不整篇崩。
-- 素材缺失 → 提示词明确要求「不写而不是补一个合理值」；论文里不留虚构数字。
-- **越界引用清理**（确定性护栏）：模型偶尔会「凭印象续编号」（只有 30 篇却写到 [31]–[40]）。
-  拼装前用 `_sanitize_citations` 删掉越界编号——宁可少一个编号，也不声称引用了不存在的文献。
-- **引用块中性化**：综述/设计/报告型不做实验对比，文献归类块改用「可作参照」措辞，
-  不允许出现「与本文直接可比」「在统一实验协议下对照」这类凭空声称的实验关系。
-- **数字可溯源**：提示词要求逐句自检「这个数字素材里有吗」，没有就改成
-  「以验收时实测为准」「按试点结果确定」；G04 再兜一次底。
+运行 `python -m unittest discover -s tests -v` 与 `python paper/paper_type_specs.py`。
+默认实证论文与改造前的固定输入输出基线逐字对比；既有实验测试不修改。
+模型生成论文的字面内容具有随机性，真实实验样例另外核对指标 JSON、对比表与八章结构。
 
-### 10.5 实测（`verify_multitype.py`）
-
-```bash
-python verify_multitype.py              # 五种非实验类型：建稿 + 闸门 + 结构核对
-python verify_multitype.py --eval       # 追加 EvalAgent（含 LLM 评审官）
-python verify_multitype.py --eval --rounds 2   # 评审不过就带意见重写一轮，再复评
-OPENAI_API_KEY= python verify_multitye.py   # 断网演练：确认走兜底仍不崩、不编造
-```
-
-验证口径：结构核对（`structure_checklist_for`）+ 闸门分级（P0 blocking）+
-汉字字数 + 评审官幻觉条数。兜底骨架下 G02/G03 报 fail 属预期，
-因为「没走 LLM 的模板稿」本来就不该被当成可交付论文。
+以下 10.6 及之后保留原历史实测记录，其中旧类型仅表示当时的产物。
 
 ### 10.6 评审意见回写：从「拦下」到「改掉」
 

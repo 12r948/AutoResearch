@@ -85,8 +85,7 @@ def setup(url: str, install_hook: bool = True) -> int:
     # 仓库级凭据助手，不动全局配置；GCM 会把授权存在 Windows 凭据管理器里
     git("config", "--local", "credential.helper", "manager")
     git("config", "--local", "push.default", "simple")
-    git("config", "--local", "user.name", "Yang Xincheng")
-    git("config", "--local", "user.email", "yangxincheng@users.noreply.github.com")
+    # 提交身份沿用用户已有的 Git 配置，不写入固定个人姓名或邮箱。
     print(f"[setup] origin = {clean}")
     print("[setup] 凭据交给 Git Credential Manager（首次推送会弹窗授权一次）")
 

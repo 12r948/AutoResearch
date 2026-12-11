@@ -188,7 +188,7 @@ class TestGistMaterial(unittest.TestCase):
         from pathlib import Path
         from agents.eval_agent import _gist_gt
         papers = [{"gist_cn": "测试八周体育干预对农村中学儿童心血管风险的影响"}]
-        facts, st = build_fact_pack("case_study", {"title": "测试题目"},
+        facts, st = build_fact_pack("survey", {"title": "测试题目"},
                                     [{"num": 1}], "[1] 清单", {"papers": papers})
         self.assertEqual(st["gists_used"], 1)
         self.assertIn("测试八周体育干预", facts)
@@ -216,7 +216,8 @@ class TestGistMaterial(unittest.TestCase):
         """不依赖网关：捕获 _write_batches 真正发给模型的提示词。"""
         from paper import generate_paper as GP
         papers = [{"gist_cn": "该研究测试八周体育干预的可行性"}]
-        facts, st = build_fact_pack("case_study", {"title": "县域中学课后服务"},
+        spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+        facts, st = build_fact_pack("theory", spec,
                                     [{"num": 1}], "[1] 清单", {"papers": papers})
         seen = []
 
@@ -225,7 +226,7 @@ class TestGistMaterial(unittest.TestCase):
             return {"abstract": "占位"}
 
         with patch.object(GP.LLM, "chat_json", side_effect=fake):
-            GP._write_batches("case_study", facts)
+            GP._write_batches("theory", facts)
         self.assertEqual(len(seen), 3)
         self.assertTrue(all("[1] 该研究测试八周体育干预的可行性" in p for p in seen))
         self.assertTrue(all("概要里没写的结论" in p for p in seen))
@@ -258,8 +259,9 @@ class TestFactPackGrounding(unittest.TestCase):
     def test_writer_and_judge_share_exact_same_block(self):
         papers = _papers(6)
         lit = {"papers": papers}
-        for pt in [k for k in TYPE_SPECS]:
-            facts, st = build_fact_pack(pt, {"title": "测试题目"},
+        for pt in [k for k in TYPE_SPECS if k != "method_comparison"]:
+            spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+            facts, st = build_fact_pack(pt, spec,
                                         [{"num": i} for i in range(1, 7)],
                                         "[1] 清单", lit)
             ab, _ = abstract_block(papers)
@@ -308,13 +310,10 @@ class TestFactPackGrounding(unittest.TestCase):
             p = Path(td)
             (p / "01_literature.json").write_text(
                 json.dumps({"papers": _papers(6)}, ensure_ascii=False), encoding="utf-8")
-            (p / "task_spec.json").write_text(json.dumps({
-                "paper_type": "system_design", "title": "t",
-                "system_spec": {"tech_stack": ["Python"]}}, ensure_ascii=False),
-                encoding="utf-8")
+            (p / "task_spec.json").write_text(
+                (ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"), encoding="utf-8")
             ab, _ = abstract_block(_papers(6))
-            for pt in ["survey", "system_design", "case_study",
-                       "technical_report", "research_proposal"]:
+            for pt in ["survey", "theory"]:
                 info = _ground_truth_for(pt, p, {}, None)
                 self.assertIn(ab, info["gt"], f"{pt} 评审事实基础缺摘要")
                 self.assertTrue(info["abstracts_grounded"])
@@ -383,12 +382,12 @@ class TestReviewRouting(unittest.TestCase):
     def test_locate_claims_finds_chapter(self):
         from paper.thesis_template import chapters_for as cf
         md = ("## 第1章 绪论\n背景说明。\n\n"
-              "## 第4章 实施过程\nAirflow 调度每小时一次，失败重试三次。\n\n"
-              "## 第5章 结果与验证\n按验收标准核验。\n")
-        review = {"hallucinations": ["第4章称“Airflow 调度每小时一次”，素材没有"]}
-        loc = _locate_claims(review, md, cf("technical_report"))
-        self.assertIn("第4章称“Airflow 调度每小时一次”，素材没有", loc)
-        self.assertIn("implementation", loc["第4章称“Airflow 调度每小时一次”，素材没有"])
+              "## 第4章 推演与论证\n该命题在所有边界条件下均成立。\n\n"
+              "## 第5章 讨论与适用边界\n核对命题前提。\n")
+        review = {"hallucinations": ["第4章称“所有边界条件下均成立”，素材没有"]}
+        loc = _locate_claims(review, md, cf("theory"))
+        self.assertIn("第4章称“所有边界条件下均成立”，素材没有", loc)
+        self.assertIn("reasoning", loc["第4章称“所有边界条件下均成立”，素材没有"])
 
 
 class TestDeterministicGuards(unittest.TestCase):
@@ -497,27 +496,30 @@ class TestJudgeJSONRetry(unittest.TestCase):
 
 class TestSpecCheck(unittest.TestCase):
     def test_empty_spec_reports_gap(self):
-        sc = check_spec("system_design", {"title": "校园二手书交易平台"})
+        sc = check_spec("theory", {"title": "理论前提与适用边界研究"})
         self.assertFalse(sc["ok"])
         self.assertLess(sc["score"], 30)
-        self.assertIn("system_spec", [i["field"] for i in sc["items"]
-                                      if i["status"] == "missing"])
+        self.assertIn("theory_spec", [i["field"] for i in sc["items"] if i["status"] == "missing"])
 
     def test_complete_spec_is_100(self):
-        # 优先用历史产物；干净工程包里则读自带 fixture，保证解压即可跑全套测试
-        src = ROOT / "out_verify_technical_report" / "task_spec.json"
-        if not src.exists():
-            src = ROOT / "tests" / "fixtures" / "technical_report_spec.json"
-        sc = check_spec("technical_report", json.loads(src.read_text(encoding="utf-8")))
+        spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+        sc = check_spec("theory", spec)
         self.assertTrue(sc["ok"])
         self.assertEqual(sc["score"], 100)
 
     def test_thin_fields_detected(self):
-        sc = check_spec("research_proposal", {
-            "title": "某研究开题报告",
-            "proposal_spec": {"background": "背景很短", "questions": ["q"],
-                              "content": ["c"], "methods": ["m"], "schedule": ["s"]}})
-        self.assertTrue(any(i["status"] == "thin" for i in sc["items"]))
+        spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+        spec["theory_spec"]["theory_source"] = "短"
+        self.assertTrue(any(i["status"] == "thin" for i in check_spec("theory", spec)["items"]))
+
+    def test_each_required_theory_field_is_checked(self):
+        for key in ("theory_source", "core_propositions", "key_concepts", "reasoning_path", "scope"):
+            spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+            del spec["theory_spec"][key]
+            self.assertFalse(check_spec("theory", spec)["ok"], key)
+
+    def test_empirical_material_stays_optional(self):
+        self.assertEqual(check_spec("method_comparison", {}), check_spec("method_comparison", {"empirical_spec": {"subject_profile": "补充说明"}}))
 
 
 class TestGatesG03(unittest.TestCase):
@@ -1245,6 +1247,141 @@ class TestExpertQualityReview(unittest.TestCase):
         src = (ROOT / "agents" / "eval_agent.py").read_text(encoding="utf-8")
         self.assertIn('verdict["score_kind"] = "rule_compliance"', src)
         self.assertIn('"quality_assessment"', src)
+
+
+
+class TestThreePaperTypes(unittest.TestCase):
+    def test_web_material_reaches_cli_for_plan_and_iterate(self):
+        import web.app as A
+        commands = []
+
+        class FakeProc:
+            returncode = 0
+            stdout = ()
+            def __init__(self, cmd, **kwargs):
+                commands.append(cmd)
+            def wait(self): return 0
+
+        with tempfile.TemporaryDirectory() as td, patch.object(A.subprocess, "Popen", FakeProc):
+            for mode, paper_type in (("plan", "theory"), ("iterate", "method_comparison"), ("plan", "survey")):
+                tid = "test_material_" + mode + paper_type
+                out = Path(td) / tid
+                A.TASKS[tid] = {"status": "running", "log": [], "out_dir": str(out), "proc": None}
+                try:
+                    A.run_pipeline(tid, mode, "测试", "", 2, out,
+                                   paper_type=paper_type, type_material={"source": "作者素材"})
+                finally:
+                    A.TASKS.pop(tid, None)
+                cmd = commands[-1]
+                if paper_type == "survey":
+                    self.assertNotIn("--spec-extra", cmd)
+                    self.assertFalse((out / "_spec_extra.json").exists())
+                else:
+                    saved = Path(cmd[cmd.index("--spec-extra") + 1])
+                    self.assertEqual(json.loads(saved.read_text(encoding="utf-8")),
+                                     {"material": {"source": "作者素材"}})
+
+    def test_iterate_material_does_not_override_experiment_configuration(self):
+        import argparse
+        import copy
+        from types import SimpleNamespace
+        import auto_research as A
+        base = {"data": {"source": "sklearn", "name": "wine"},
+                "candidate_methods": ["original-method"], "metric": "accuracy"}
+        material = {"subject_profile": "已知调查对象基本情况"}
+        with tempfile.TemporaryDirectory() as td:
+            extra = Path(td) / "material.json"
+            extra.write_text(json.dumps({"material": material, "data": {"source": "override"},
+                                         "metric": "override", "candidate_methods": []}), encoding="utf-8")
+            for client in (None, object()):
+                calls = []
+                planner = SimpleNamespace(llm_client=lambda: (client, None, None),
+                                          iterate_spec=lambda *args: copy.deepcopy(base))
+                planning = SimpleNamespace(run=lambda *args: copy.deepcopy(base))
+                def load(path, name):
+                    return planner if name == "planner" else planning
+                def run(spec, out, **kwargs):
+                    calls.append(copy.deepcopy(spec))
+                    return {"analysis": {"best_method": "original-method"}, "paper": None, "errors": []}
+                args = argparse.Namespace(topic="研究", data="", url="", dataset="", rounds=2,
+                                          out=str(Path(td) / ("offline" if client is None else "online")),
+                                          no_paper=True, no_literature=True, mode="general", spec_extra=str(extra))
+                with patch.object(A, "_load_module", side_effect=load), patch.object(A, "run_task", side_effect=run):
+                    self.assertEqual(A.cmd_iterate(args), 0)
+                self.assertEqual(len(calls), 1 if client is None else 2)
+                for spec in calls:
+                    self.assertEqual(spec, {**base, "empirical_spec": material})
+
+    def test_registry_and_builder_routing(self):
+        from paper.thesis_template import PAPER_TYPES, CHAPTERS, is_experimental
+        from paper.paper_type_specs import is_pluggable
+        self.assertEqual(set(PAPER_TYPES), {"method_comparison", "survey", "theory"})
+        self.assertEqual(set(TYPE_SPECS), set(PAPER_TYPES))
+        self.assertIs(PAPER_TYPES["method_comparison"]["chapters"], CHAPTERS)
+        self.assertEqual(len(CHAPTERS), 8)
+        self.assertTrue(is_experimental("method_comparison"))
+        self.assertFalse(is_pluggable("method_comparison"))
+        self.assertFalse(is_experimental("theory"))
+        self.assertEqual(chapters_for("unknown-history-type"), CHAPTERS)
+
+    def test_survey_never_consumes_user_material(self):
+        from paper.paper_type_specs import fallback_for
+        base = {"title": "文献综述研究"}
+        tainted = {**base, "material": {"marker": "禁止混入"}, "theory_spec": {"marker": "禁止混入"}, "empirical_spec": {"marker": "禁止混入"}}
+        self.assertEqual(build_fact_pack("survey", base, [], ""), build_fact_pack("survey", tainted, [], ""))
+        self.assertEqual(fallback_for("survey", base, [], ""), fallback_for("survey", tainted, [], ""))
+
+    def test_theory_fallback_and_build_are_complete(self):
+        import argparse
+        from paper import generate_paper as GP
+        from paper.paper_type_specs import fallback_for
+        spec = json.loads((ROOT / "tests/fixtures/theory_spec.json").read_text(encoding="utf-8"))
+        fb = fallback_for("theory", spec, [], "")
+        self.assertTrue(all(fb.get(c["key"]) for c in chapters_for("theory")))
+        with tempfile.TemporaryDirectory() as td, patch.object(GP.LLM, "available", return_value=False), patch.object(GP, "md_to_docx"):
+            out = Path(td)
+            (out / "task_spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(GP._build_non_experimental(out, argparse.Namespace(mode="general"), "theory"), 0)
+            paper = (out / "06_paper/paper_full.md").read_text(encoding="utf-8")
+            for c in chapters_for("theory"):
+                self.assertIn(f"## 第{c['no']}章 {c['cn']}", paper)
+            self.assertNotIn("准确率达到", paper)
+            self.assertNotIn("实验结果表明", paper)
+            status = json.loads((out / "06_paper/WRITE_STATUS.json").read_text(encoding="utf-8"))
+            self.assertFalse(status["llm_written"])
+
+    def test_theory_missing_material_rejects_generation(self):
+        with self.assertRaises(ValueError):
+            build_fact_pack("theory", {"title": "理论研究"}, [], "")
+
+    def test_empirical_prefix_is_only_additive(self):
+        from paper import generate_paper as GP
+        from paper.paper_type_specs import empirical_fact_block
+        fixture = json.loads((ROOT / "tests/fixtures/empirical_writer_baseline.json").read_text(encoding="utf-8"))
+        args = fixture["writer_inputs"]
+        with patch.object(GP, "_feedback_lessons", return_value=""):
+            original = GP._fact_pack(*args)
+            changed = [*args]
+            changed[0] = {**args[0], "empirical_spec": {"sample_and_data_collection": "真实样本来源", "subject_profile": "调查对象基本情况", "data_analysis": "数据分析背景"}}
+            after = GP._fact_pack(*changed)
+        self.assertEqual(after, empirical_fact_block(changed[0]) + "\n\n" + original)
+        self.assertEqual(empirical_fact_block({}), "")
+
+    def test_no_empirical_spec_keeps_paper_byte_for_byte(self):
+        """改造前已冻结的完整 Markdown 哈希；不依赖旧代码重实现或 LLM 随机性。"""
+        import hashlib
+        from paper import generate_paper as GP
+        fixture = json.loads((ROOT / "tests/fixtures/empirical_writer_baseline.json").read_text(encoding="utf-8"))
+        with patch.object(GP, "_feedback_lessons", return_value=""):
+            facts = GP._fact_pack(*fixture["writer_inputs"])
+        self.assertEqual(hashlib.sha256(facts.encode("utf-8")).hexdigest(), fixture["fact_pack_sha256"])
+        with tempfile.TemporaryDirectory() as td, patch.object(GP.LLM, "available", return_value=False), patch.object(GP, "md_to_docx"), patch.object(GP, "_feedback_lessons", return_value=""), patch.object(sys, "argv", ["generate_paper.py", "--output-dir", td]):
+            out = Path(td)
+            for name, data in fixture["files"].items():
+                (out / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(GP.main(), 0)
+            paper = (out / "06_paper/paper_full.md").read_bytes()
+        self.assertEqual(hashlib.sha256(paper).hexdigest(), fixture["paper_sha256"])
 
 
 if __name__ == "__main__":

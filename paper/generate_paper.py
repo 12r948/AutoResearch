@@ -42,7 +42,7 @@ from paper.thesis_template import (  # noqa: E402
 from paper.paper_type_specs import (  # noqa: E402
     build_fact_pack, batches_for, fallback_for,
     field_alias_for, extras_for, cite_block_at, related_work_after, label_of,
-    is_pluggable,
+    is_pluggable, empirical_fact_block,
 )
 # 文献一句话概要的清洗规则与事实包共用同一处，避免「未知」这类占位值被写进正文。
 from paper.lit_material import normalize_gist  # noqa: E402
@@ -1202,6 +1202,9 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
     _lessons = _feedback_lessons()
     if _lessons:
         lines.append(_lessons)
+    empirical = empirical_fact_block(spec)
+    if empirical:
+        lines = [empirical, ""] + lines
     return "\n".join(lines)
 
 
@@ -1929,11 +1932,10 @@ def main() -> int:
         except Exception:
             spec = {}
 
-    # 论文类型分流：非「方法对比型」走独立 builder（不依赖实验产物），
+    # 论文类型分流：非「实证研究型」走独立 builder（不依赖实验产物），
     # method_comparison 沿用下方既有实现，保证已验证路径不被改动。
     _pt = spec.get("paper_type", "method_comparison")
-    # 非实验型：全部走统一的可插拔构建器（survey / system_design / case_study /
-    # technical_report / research_proposal ……以后新增的类型也自动落在这里）
+    # 非实验型仅 survey / theory，统一使用现有构建器。
     if _pt != "method_comparison" and is_pluggable(_pt):
         return _build_non_experimental(base, args, _pt)
     # 其余（含未声明）视为 method_comparison
@@ -2656,7 +2658,7 @@ def main() -> int:
 
 
 # ───────────────────────────────────────────────────────────────────────
-# 可插拔论文类型：文献综述型 / 系统·软件设计型（v3 新增）
+# 非实验型可插拔论文类型：综述型 / 理论研究型
 #
 # 设计约束（与 method_comparison 完全一致）：零编造。所有事实来自流水线真实
 # 产物（01_literature.json / task_spec.json），LLM 只基于这些素材撰写，禁止引入
@@ -2699,32 +2701,15 @@ def _generic_summary(key: str, spec: dict) -> str:
     """章节小结的确定性兜底（LLM 不可用 / 未覆盖某章时）。"""
     _title = (spec.get("title") or spec.get("topic") or "本文").strip()
     _maps = {
-        "intro": f"本章阐明了{_title}的研究背景与意义，明确了研究空白与本文的综述/设计范围。",
+        "intro": f"本章阐明了{_title}的研究背景与意义，明确了研究空白与本文的综述或理论研究范围。",
         "method_survey": "本章说明了文献的检索策略、筛选标准与文献计量概况，为后续综述奠定方法基础。",
-        "framework": "本章提出了全文的分类框架，为按主题组织研究现状提供了统一维度。",
+        "framework": ("本章整理了给定理论框架和条件性命题，明确了前提与概念关系。" if spec.get("paper_type") == "theory" else "本章提出了全文的分类框架，为按主题组织研究现状提供了统一维度。"),
         "status": "本章按框架系统梳理了各主题的研究现状，指出现有工作的贡献与局限。",
         "trend": "本章归纳了研究趋势与不同阵营的方法论争论，厘清了尚未达成一致的分歧。",
         "open": "本章列出了若干开放问题，并给出有依据的未来研究方向。",
-        "requirements": "本章分析了系统的功能性与非功能性需求，为总体架构设计提供约束。",
-        "architecture": "本章给出了系统的总体架构与模块划分，明确了各层的职责与数据流向。",
-        "modules": "本章阐述了核心模块的设计与实现要点，说明关键数据结构与接口。",
-        "tech": "本章讨论了实现中的关键技术选型与主要难点及其应对。",
-        "validation": "本章说明了系统的验证与测试策略，并以用例验证核心功能的正确性。",
-        # 案例研究型
-        "theory": "本章交代了本文所依据的理论框架，并结合文献说明了该框架在同类研究中的应用与分歧。",
-        "design": "本章说明了研究设计、资料收集方式与案例选择理由，为后文分析提供方法基础。",
-        "context": "本章描述了案例的背景与现状，界定了后续分析所依据的事实范围。",
-        "analysis": "本章按分析框架逐维度剖析了案例事实，归纳出其中的机制与成立条件。",
-        "discussion": "本章与既有研究对话，说明了本案例对理论的印证、修正与实践启示。",
-        # 工程实践报告型
-        "implementation": "本章按阶段记录了实施过程、里程碑与遇到的问题及处理方式。",
-        "results": "本章按验收标准说明了交付物与核验方式，未以推测替代实测结论。",
-        "issues": "本章分析了实施中暴露的问题、根因与已采取的改进措施。",
-        # 研究方案设计型
-        "questions": "本章界定了研究问题与目标，划定了研究边界。",
-        "content": "本章分块说明了研究内容与对应方法，明确了数据来源与处理方式。",
-        "route": "本章给出了技术路线与关键难点，并从理论、数据与条件三方面论证了可行性。",
-        "plan": "本章给出阶段安排与预期成果，说明了进度可控性与交付节点。",
+        "concepts": "本章界定了给定概念和理论来源，区分文献观点与本文前提。",
+        "reasoning": "本章依照提供的推演路径说明命题的论证安排，并标明未获证明的环节。",
+        "discussion": "本章讨论理论的适用条件、抽象性与普遍性，说明结论的边界。",
         "conclusion": "本章总结了全文工作，区分了本文工作与他人成果，并给出研究局限与未来展望。",
     }
     return _maps.get(key, f"本章围绕{_title}的相关内容展开，完成了对应的分析与论述。")
@@ -2928,7 +2913,7 @@ def _review_block(review: dict | None, fields: list[str] | None = None) -> str:
             common.append(c)
     if not mine and not common:
         # 只有建议、没有编造指控：也必须下发，否则「重写轮」等于原地重掷一次骰子，
-        # 评审官提的质量意见一个字都传不到写作端（设计型/案例型常见这种情形：
+        # 评审官提的质量意见一个字都传不到写作端（非实验型同样可能出现：
         # 幻觉为 0，但 verdict=revise，要求补论证深度）。
         if not digest["suggestions"]:
             return ""
