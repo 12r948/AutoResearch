@@ -2,7 +2,7 @@
 
 用法：
     python verify_multitype.py                    # 全部非实验类型，构建 + 闸门
-    python verify_multitype.py --types case_study # 只验证某几类
+    python verify_multitype.py --types theory # 只验证某几类
     python verify_multitype.py --skip-build       # 复用已有产物，只跑闸门/评审
     python verify_multitype.py --eval             # 额外跑 EvalAgent（会调 LLM 评审官）
     python verify_multitype.py --eval --rounds 2  # 评审不过就带意见重写一轮再复评
@@ -37,105 +37,34 @@ DEMO_SPECS: dict[str, dict] = {
         "literature_query": "machine learning cardiovascular disease risk prediction",
         "institution_mode": "general",
     },
-    "system_design": {
-        "title": "面向校园健康场景的可穿戴心电监测与预警系统设计与实现",
-        "topic": "面向校园健康场景的可穿戴心电监测与预警系统设计与实现",
-        "literature_query": "wearable ECG monitoring atrial fibrillation detection",
+    "theory": {
+        "title": "理论命题的前提约束与适用边界研究",
+        "topic": "理论命题的前提约束与适用边界",
+        "literature_query": "theoretical reasoning assumptions scope conditions",
         "institution_mode": "general",
-        "system_spec": {
-            "summary": "一套面向高校场景的可穿戴心电(ECG)实时监测与异常预警系统，由采集终端、"
-                       "边缘网关与云端分析三层构成，支持单导联 ECG 采集、心率变异性分析与房颤/早搏预警。",
-            "tech_stack": ["Python", "FastAPI", "WebSocket", "SQLite", "PyTorch", "Flutter", "MQTT", "Docker"],
-            "requirements": {
-                "functional": ["单导联 ECG 实时采集与上传", "云端心率/心律失常分析",
-                               "异常事件 App 推送预警", "历史数据查询与导出"],
-                "non_functional": ["端到端延迟<2s", "采集终端续航>24h",
-                                   "数据加密传输与最小权限访问控制", "模块化便于二次开发"],
-            },
-            "architecture": {
-                "layers": ["设备采集层(手环/胸贴)", "边缘网关层(MQTT 汇聚+预处理)",
-                           "云端服务层(存储/分析/预警)", "前端展示层(App/Web)"],
-                "data_flow": "采集终端→MQTT→边缘网关→云端 WebSocket→分析服务→预警/存储→前端",
-            },
-            "modules": [
-                {"name": "采集终端固件", "responsibility": "单导联 ECG 采样、运动伪迹初筛、断点续传",
-                 "key_algorithms": "Pan-Tompkins QRS 检测"},
-                {"name": "边缘网关", "responsibility": "多设备汇聚、数据缓冲与协议转换",
-                 "key_algorithms": "MQTT + 缓冲队列"},
-                {"name": "分析服务", "responsibility": "心率变异性与心律失常判定（窦性心律/房颤/室性早搏/房性早搏四类）",
-                 "key_algorithms": "1D-CNN 心律失常分类"},
-                {"name": "预警与存储", "responsibility": "阈值/模型双路预警、时序库落盘",
-                 "key_algorithms": "规则引擎 + 模型融合"},
+        "theory_spec": {
+            "theory_source": "以资料中明确给出的概念定义、理论前提与可核对文献为依据；未给出的前提不自行增补。",
+            "core_propositions": [
+                "在明确的概念边界内讨论前提与结论之间的逻辑关系。",
+                "命题的适用性受材料声明的前提条件约束。"
             ],
-            "key_techniques": ["单导联 QRS 检测(Pan-Tompkins)", "1D-CNN 心律失常分类",
-                               "MQTT 轻量传输", "模型推理服务容器化"],
-            "validation": {
-                "strategy": "单元+接口+系统三级测试：固件采样精度校准、网关压测、"
-                            "分析服务在公开 ECG 数据集上的混淆矩阵评估",
-                "test_cases": ["QRS 检出率>98%", "房颤 F1>0.92(MIT-BIH)",
-                               "100 并发连接时延<1.5s", "断电续传不丢点"],
-            },
-        },
-    },
-    "case_study": {
-        "title": "县域中学课后服务质量提升的案例研究——以某县一中为例",
-        "topic": "县域中学课后服务质量提升路径",
-        "literature_query": "after-school program quality rural middle school China",
-        "institution_mode": "general",
-        "case_spec": {
-            "subject": "某县第一中学（2021 年起实施课后服务）",
-            "background": "该校为县域寄宿制完全中学，2021 年秋季学期起按政策开展课后服务，"
-                          "覆盖非教学时段的作业辅导与社团活动。",
-            "phenomenon": "学校投入了师资与场地，但教师参与意愿分化、活动质量参差，家长满意度未见明显提升。",
-            "framework": "服务质量管理（SERVQUAL）五维度：有形性、可靠性、响应性、保证性、移情性",
-            "materials": ["学校课后服务实施方案", "家长满意度问卷原始数据", "教师访谈记录",
-                          "学期活动安排表"],
-            "analysis_points": ["供给结构：谁在提供、提供了什么",
-                                "组织激励：教师参与意愿的差异来源",
-                                "需求匹配：活动供给与家长/学生需求的错位"],
-            "findings": "初步判断：问题不在投入总量，而在供给结构与激励安排的不匹配。",
-        },
-    },
-    "technical_report": {
-        "title": "某高校教务数据中台建设项目实践报告",
-        "topic": "高校教务数据中台建设",
-        "literature_query": "university academic affairs data platform master data governance",
-        "institution_mode": "general",
-        "project_spec": {
-            "background": "学校教务、学工、图书等系统各自建库，数据口径不一致，报表需人工汇总。",
-            "objectives": ["建立统一的教务主题数据模型", "打通 4 个业务系统的主数据",
-                           "提供自助报表与接口服务"],
-            "scope": "本期只覆盖教务与学工两个主题域，不含科研与财务。",
-            "tech_stack": ["Python", "Airflow", "Doris", "Kafka", "Vue"],
-            "work_items": ["阶段一：数据源梳理与口径对齐", "阶段二：主题模型与 ETL 开发",
-                           "阶段三：指标服务与报表开发", "阶段四：联调、迁移与验收"],
-            "deliverables": ["数据中台一套（含 ETL 作业与指标服务）", "口径说明文档", "运维手册"],
-            "acceptance": ["核心报表与人工汇总结果逐项对齐", "日报生成时间由人工 1 天缩短为自动出数",
-                           "4 个源系统主数据一致率达标"],
-            "issues": ["学号在历史库中存在一码多源，采用以教务库为主的仲裁规则",
-                       "部分业务表缺时间戳，改用归档表补齐"],
-        },
-    },
-    "research_proposal": {
-        "title": "面向毕业设计的过程性评价方法研究（开题报告）",
-        "topic": "面向毕业设计的过程性评价方法",
-        "literature_query": "capstone design project process assessment engineering education",
-        "institution_mode": "general",
-        "proposal_spec": {
-            "background": "毕业设计评价以终期答辩为主，过程投入难以体现，师生对评价公平性存在争议。",
-            "questions": ["过程性数据能否稳定刻画毕业设计的投入与进展？",
-                          "过程性评价与终期评价的结合权重如何影响评价公平性？"],
-            "objectives": ["构建可采集的过程性指标体系", "给出过程+终期的组合评价方案"],
-            "content": ["过程性指标梳理与可采集性分析", "评价方案设计与试点",
-                        "方案效果与公平性分析"],
-            "methods": ["文献研究", "问卷与访谈", "试点对照分析"],
-            "schedule": [{"phase": "第 1-3 月", "task": "文献与指标梳理"},
-                         {"phase": "第 4-6 月", "task": "方案设计与工具开发"},
-                         {"phase": "第 7-9 月", "task": "试点与数据分析"},
-                         {"phase": "第 10-12 月", "task": "论文撰写与答辩"}],
-            "expected": ["学位论文一篇", "过程性评价方案一套", "试点数据一组"],
-            "feasibility": "依托本院毕业设计管理平台，过程数据可获得；试点范围可控。",
-        },
+            "key_concepts": [
+                {
+                    "term": "理论前提",
+                    "definition": "推演中明确声明并作为条件使用的论述。"
+                },
+                {
+                    "term": "适用边界",
+                    "definition": "命题能够成立所要求的条件与不适用情形。"
+                }
+            ],
+            "reasoning_path": [
+                "界定核心概念并列出前提。",
+                "逐步说明前提如何支持命题，区分推断与既有文献观点。",
+                "讨论反例、限制条件与不适用情形。"
+            ],
+            "scope": "本文只做给定概念与命题的理论论证，不以理论推演替代实验检验，不声称获得实测结论。"
+        }
     },
 }
 
@@ -397,7 +326,7 @@ def _restore_best(out: Path, snapshot: Path, verdict_snap: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--types", default="", help="逗号分隔；默认全部非实验类型")
+    ap.add_argument("--types", default="", help="逗号分隔：survey,theory；默认验证这两种非实验类型")
     ap.add_argument("--skip-build", action="store_true", help="不重新构建，只跑闸门")
     ap.add_argument("--eval", action="store_true", help="额外跑 EvalAgent（调 LLM 评审官）")
     ap.add_argument("--rounds", type=int, default=0,
@@ -412,6 +341,9 @@ def main() -> int:
 
     pts = ([t.strip() for t in args.types.split(",") if t.strip()]
            or [k for k, v in PAPER_TYPES.items() if not v["requires_experiment"]])
+    unsupported = [pt for pt in pts if pt not in DEMO_SPECS]
+    if unsupported:
+        ap.error("仅可验证 survey / theory；实证研究由既有实验链路验证")
     rounds = args.rounds or (2 if args.eval else 1)
 
     print(f"LLM 可用性（子进程继承）：OPENAI_API_KEY={'set' if os.environ.get('OPENAI_API_KEY') else 'empty'}")

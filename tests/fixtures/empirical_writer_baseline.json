@@ -1,0 +1,127 @@
+{
+  "description": "改造前原写作器生成的完整 Markdown 与写作事实包 SHA256；仅使用合成测试输入，不是实跑实验或真实研究证据。禁用 LLM、Word 导出与历史反馈。",
+  "files": {
+    "task_spec.json": {
+      "paper_type": "method_comparison",
+      "title": "固定写作输入回归基线",
+      "task_type": "classification",
+      "metric": "accuracy",
+      "objective": "maximize",
+      "candidate_methods": [
+        "LogisticRegression",
+        "RandomForestClassifier"
+      ],
+      "data": {
+        "source": "sklearn",
+        "name": "iris"
+      },
+      "research_question": "固定指标输入能否保持论文写作输出一致？"
+    },
+    "01_literature.json": {
+      "papers": []
+    },
+    "02_hypotheses.json": {},
+    "03_experiment.json": {
+      "metrics": [
+        {
+          "name": "LogisticRegression_accuracy",
+          "value": 0.92
+        },
+        {
+          "name": "RandomForestClassifier_accuracy",
+          "value": 0.94
+        }
+      ],
+      "analysis": {
+        "task_type": "classification",
+        "preprocessing": {
+          "n_samples": 150,
+          "n_raw_features": 4,
+          "n_missing_total": 0
+        },
+        "seed_variance": {
+          "LogisticRegression_accuracy": {
+            "mean": 0.92,
+            "std": 0.01
+          },
+          "RandomForestClassifier_accuracy": {
+            "mean": 0.94,
+            "std": 0.02
+          }
+        }
+      }
+    }
+  },
+  "writer_inputs": [
+    {
+      "paper_type": "method_comparison",
+      "title": "固定写作输入回归基线",
+      "task_type": "classification",
+      "metric": "accuracy",
+      "objective": "maximize",
+      "candidate_methods": [
+        "LogisticRegression",
+        "RandomForestClassifier"
+      ],
+      "data": {
+        "source": "sklearn",
+        "name": "iris"
+      },
+      "research_question": "固定指标输入能否保持论文写作输出一致？"
+    },
+    {},
+    {
+      "metrics": [
+        {
+          "name": "LogisticRegression_accuracy",
+          "value": 0.92
+        },
+        {
+          "name": "RandomForestClassifier_accuracy",
+          "value": 0.94
+        }
+      ],
+      "analysis": {
+        "task_type": "classification",
+        "preprocessing": {
+          "n_samples": 150,
+          "n_raw_features": 4,
+          "n_missing_total": 0
+        },
+        "seed_variance": {
+          "LogisticRegression_accuracy": {
+            "mean": 0.92,
+            "std": 0.01
+          },
+          "RandomForestClassifier_accuracy": {
+            "mean": 0.94,
+            "std": 0.02
+          }
+        }
+      }
+    },
+    [],
+    {
+      "task_type": "classification",
+      "preprocessing": {
+        "n_samples": 150,
+        "n_raw_features": 4,
+        "n_missing_total": 0
+      },
+      "seed_variance": {
+        "LogisticRegression_accuracy": {
+          "mean": 0.92,
+          "std": 0.01
+        },
+        "RandomForestClassifier_accuracy": {
+          "mean": 0.94,
+          "std": 0.02
+        }
+      }
+    },
+    "RandomForestClassifier",
+    0.94
+  ],
+  "fact_pack_sha256": "c10b046eaafd65e0b73e4ceaacb12aabfe1d0cf4948b10efcdfeb79e3d066b9b",
+  "paper_sha256": "955574bf6ffb88aa824944d43eb1f9cb5b8546133e8255988c4efb3ed9cc347c"
+}

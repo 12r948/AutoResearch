@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chris · 文献助手</title>
+<style>
+:root{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#202332;background:#f4f6fb;--violet:#5a4ee7;--ink:#202332;--muted:#72788b;--line:#e5e7ef;--card:#fff;--soft:#f7f7ff}
+*{box-sizing:border-box}body{margin:0;min-height:100vh}button,input,textarea,select{font:inherit}button{cursor:pointer;border:0}.shell{max-width:1100px;margin:0 auto;padding:30px 20px 100px}.header{display:flex;align-items:center;gap:14px;margin-bottom:24px}.header h1{font-size:26px;margin:0}.header p{margin:3px 0 0;color:var(--muted);font-size:14px}.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 26px #27305c0d;padding:20px;margin-bottom:16px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.field{display:grid;gap:6px;flex:1;min-width:180px}.field label,.small{font-size:12px;color:var(--muted)}input,textarea,select{width:100%;border:1px solid #d8dbe6;border-radius:8px;background:#fff;padding:9px 10px;color:var(--ink)}textarea{min-height:90px;resize:vertical}.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 -20px 18px;padding:0 20px}.tabs button{padding:10px 12px;background:transparent;color:var(--muted);border-bottom:2px solid transparent}.tabs button.active{color:var(--violet);border-color:var(--violet);font-weight:700}.primary{background:var(--violet);color:#fff;border-radius:8px;padding:9px 15px;font-weight:700}.secondary{background:var(--soft);color:#4c43c7;border:1px solid #dedcff;border-radius:8px;padding:8px 12px}.danger{background:#fff0f0;color:#bf3030;border-radius:8px;padding:8px 12px}.icon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#fff;color:var(--violet);border:1px solid #dcd9ff}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}.paper{border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff;position:relative}.paper.selected{border-color:#8a80f0;box-shadow:0 0 0 2px #8a80f022}.paper h3{font-size:14px;margin:0 28px 7px 0;line-height:1.45}.paper p{font-size:12px;color:var(--muted);margin:4px 0;line-height:1.45}.paper input[type=checkbox]{position:absolute;right:11px;top:13px;width:17px;height:17px;accent-color:var(--violet)}.event{padding:7px 9px;border-left:3px solid #d9d6ff;background:#fafaff;color:#5b6072;font-size:12px;margin:5px 0}.chat{position:fixed;right:24px;bottom:24px;width:min(390px,calc(100vw - 32px));background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 16px 50px #20233b30;z-index:5;display:flex;flex-direction:column;max-height:min(670px,calc(100vh - 35px))}.chat[hidden]{display:none}.chat-head{padding:12px 14px;display:flex;align-items:center;gap:9px;border-bottom:1px solid var(--line)}.chat-head strong{font-size:15px}.chat-head small{display:block;color:var(--muted);font-size:11px}.close{margin-left:auto;background:transparent;color:var(--muted);font-size:18px}.messages{padding:13px;overflow:auto;min-height:120px;max-height:300px}.msg{padding:8px 10px;border-radius:10px;margin:6px 0;max-width:90%;font-size:13px;line-height:1.55;white-space:pre-wrap}.msg.chris{background:#f2f1ff;color:#3f398f}.msg.user{background:#ecf8f3;margin-left:auto}.chat-form{display:flex;gap:7px;padding:11px;border-top:1px solid var(--line)}.chat-form input{min-width:0}.mascot{position:fixed;right:27px;bottom:27px;width:120px;height:120px;background:#fff;border-radius:50%;overflow:hidden;box-shadow:0 12px 30px #25264a35;border:1px solid #eee;z-index:4;padding:0}.mascot img{width:100%;height:100%;object-fit:cover}.mascot:focus-visible,.primary:focus-visible,.secondary:focus-visible{outline:3px solid #aca6ff;outline-offset:2px}.avatar{width:35px;height:35px;border-radius:50%;overflow:hidden;background:#fff;flex:0 0 auto}.avatar img{width:100%;height:100%;object-fit:cover}.status{font-size:12px;color:var(--muted);margin-left:auto}.drop{border:1px dashed #c9cce0;padding:13px;text-align:center;color:var(--muted);border-radius:8px}.drop input{border:0;background:transparent;padding:0}.notice{padding:9px 11px;background:#fff7e8;color:#8d5a00;border-radius:8px;font-size:12px;margin-top:10px}.stage-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}.stage{border:1px solid var(--line);border-radius:8px;padding:9px;font-size:12px}.stage.ok{border-color:#b7e3ca;background:#f3fcf6}.stage b{display:block;font-size:12px}.stage span{color:var(--muted)}.diff{border:1px solid var(--line);border-radius:8px;margin:8px 0;overflow:hidden}.diff summary{padding:9px;background:#fafaff;cursor:pointer;font-size:12px}.diff pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,Consolas,monospace;padding:10px;margin:0;max-height:180px;overflow:auto}.diff .after{border-top:1px solid var(--line);background:#f5fff8}.hidden{display:none!important}@media(max-width:620px){.shell{padding:20px 12px 170px}.mascot{width:88px;height:88px;right:15px;bottom:15px}.chat{right:12px;bottom:12px;width:calc(100vw - 24px)}.header h1{font-size:22px}}
+</style>
+<style>
+.chat{width:min(960px,calc(100vw - 40px));height:min(900px,calc(100dvh - 40px));max-height:calc(100dvh - 40px)}
+.chat .shell{padding:16px;overflow:auto;flex:1;min-height:100px;width:100%}.chat .shell .header{margin-bottom:12px}.chat .header h1{font-size:20px}.chat-head,.chat-form{flex-shrink:0}.messages{min-height:65px;max-height:145px;flex-shrink:0}.chat-head{background:#fafaff}.stage b{overflow-wrap:anywhere}.event-log{max-height:180px;overflow:auto}.paper details{font-size:12px}.paper label{display:block;margin-top:7px;font-size:11px;color:var(--muted)}.paper details input,.paper details textarea{font-size:12px;padding:6px}.paper details textarea{min-height:60px}.home{padding:12vh 8vw;max-width:800px}.home h1{font-size:36px;letter-spacing:-1px}.home p{color:var(--muted);line-height:1.9}.home .eyebrow{color:var(--violet);font-size:12px;letter-spacing:3px}.home button{margin-top:15px}.chat-form input{flex:1}.diff .local-compare{white-space:pre-wrap}.artifact-view{max-height:250px;overflow:auto;white-space:pre-wrap;font:12px/1.7 Consolas,monospace;background:#fafaff;border:1px solid var(--line);padding:10px;border-radius:8px}.panel h2{font-size:15px;margin:0}.header p{font-size:12px}.hidden{display:none!important}@media(max-width:620px){.chat{width:calc(100vw - 16px);height:calc(100dvh - 16px);max-height:calc(100dvh - 16px);right:8px;bottom:8px}.chat .shell{padding:10px}.panel{padding:14px}.tabs{margin:0 -14px 15px;padding:0 10px}.chat .header{align-items:flex-start}.status{max-width:100px;overflow-wrap:anywhere}.home h1{font-size:28px}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="header"><div class="avatar"><img src="/mascot.png" alt="Chris"></div><div><h1>Chris · 文献助手</h1><p>你好，我是 Chris，你的科研助手。文献先预览，确认后才写入任务目录。</p></div><span class="status" id="status">未连接</span></header>
+  <section class="panel">
+    <div class="row"><div class="field"><label>产物目录</label><input id="outDir" value="out_chris" placeholder="例如 out_diabetes"></div><div class="field"><label>研究主题（继续流水线时使用）</label><input id="topic" placeholder="例如 糖尿病风险预测中的机器学习方法比较"></div><button class="secondary" id="load">加载状态</button></div>
+    <div id="stages" class="stage-list" style="margin-top:14px"></div><div id="delivery" class="small" style="margin-top:10px"></div>
+  </section>
+  <section class="panel">
+    <nav class="tabs"><button class="active" data-tab="search">自动检索</button><button data-tab="paste">手动粘贴</button><button data-tab="bib">BibTeX</button></nav>
+    <div id="tab-search"><div class="field"><label>自然语言需求</label><textarea id="query" placeholder="帮我找糖尿病预测顶刊论文"></textarea></div><div class="row" style="margin-top:9px"><div class="field" style="max-width:140px"><label>每个检索式最多</label><input id="maxResults" type="number" min="1" max="40" value="8"></div><button class="primary" id="search">开始检索</button></div></div>
+    <div id="tab-paste" class="hidden"><div class="field"><label>每行一篇：arXiv 编号/链接、DOI 或「作者, 标题, 年份」</label><textarea id="paste" placeholder="arXiv:2305.12345\n10.1145/xxxxxxx\n张三, 一个研究标题, 2024"></textarea></div><button class="primary" id="importPaste">解析并导入</button></div>
+    <div id="tab-bib" class="hidden"><div class="drop"><input id="bibFile" type="file" accept=".bib,text/plain"> <span>选择 .bib 文件</span></div><textarea id="bibText" placeholder="也可以直接粘贴 BibTeX" style="margin-top:9px"></textarea><button class="primary" id="importBib">解析 BibTeX</button></div>
+    <div class="notice">文献来源会合并到下面的清单。联网失败会保留你提供的编号或题录，缺少字段不会被猜测补齐。</div>
+  </section>
+  <section class="panel"><div class="row"><strong>文献清单</strong><span class="small" id="paperCount">0 篇</span><button class="secondary" id="add">新增一篇</button><button class="secondary" id="all">全选</button><button class="secondary" id="none">反选</button><button class="primary" id="confirm">确认选中文献并补阅读字段</button></div><div id="papers" class="grid" style="margin-top:13px"></div><div id="events" class="event-log" aria-live="polite"></div><div id="proposal"></div></section>
+  <section class="panel"><div class="row"><strong>阶段修改</strong><span class="small">修改先在副本中预览</span></div><div class="row" style="margin-top:10px"><select id="stage"><option value="auto">让 Chris 识别阶段</option><option value="spec">任务规格</option><option value="hypotheses">02 假设</option><option value="experiment">03 实验</option><option value="review">04 评审</option><option value="paper">论文局部</option></select><input id="editRequest" placeholder="例如：假设 02 里的 H2 不合理，换成……"><button class="primary" id="edit">生成修改预览</button></div><div class="row" style="margin-top:9px"><input id="section" placeholder="论文章节关键词（局部修改时填写，如 引言）"><input id="paragraph" type="number" min="0" placeholder="段号，0=整节"><input id="exact" placeholder="或粘贴要改的原文（必须唯一）"></div><div class="row" style="margin-top:10px"><button class="secondary" id="continue">继续缺失阶段</button><button class="danger" id="undo">撤销最近一次应用</button></div></section>
+  <section class="panel"><details><summary>查看阶段产物原文</summary><div class="row" style="margin-top:10px"><select id="artifact"></select><button class="secondary" id="readArtifact">读取产物</button></div><pre id="artifactText" class="artifact-view">可读取论文全文，复制要改的片段至「原文」框。</pre></details></section>
+</main>
+<button class="mascot" id="open" aria-label="打开 Chris 对话窗" title="打开 Chris 对话窗"><img src="/mascot.png" alt="Chris 小猫"></button>
+<aside class="chat" id="chat" hidden role="dialog" aria-label="Chris 文献助手"><div class="chat-head"><div class="avatar"><img src="/mascot.png" alt="Chris"></div><div><strong>Chris</strong><small>你的科研助手</small></div><button class="close" id="close" aria-label="关闭">×</button></div><div class="messages" id="messages" aria-live="polite"><div class="msg chris">你好，我是 Chris。告诉我想找什么文献，或说出要修改的阶段，我会先给你看预览。</div></div><form class="chat-form" id="chatForm"><input id="chatInput" autocomplete="off" placeholder="告诉 Chris 你的需求"><button class="primary">发送</button></form></aside>
+<script>
+const TOKEN='__CHRIS_TOKEN__';
+const $=id=>document.getElementById(id);
+let papers=new Map(),removed=new Set(),currentJob=null,loadedOut='',statusLoading=false;
+const board=document.querySelector('main');
+$('messages').after(board);
+const home=document.createElement('section');home.className='home';
+home.innerHTML='<div class="eyebrow">AUTORESEARCH · RESEARCH COMPANION</div><h1>文献与研究，和 Chris 一起整理。</h1><p>你好，我是 Chris，你的科研助手。<br>检索文献、整理选材，或从一个段落开始修改论文。<br>点击右下角的小猫，打开你的科研工作台。</p><button class="primary" id="homeOpen">与 Chris 开始</button>';
+document.body.prepend(home);
+function out(){return $('outDir').value.trim()||'out_chris'}
+function say(text,who='chris'){const d=document.createElement('div');d.className='msg '+who;d.textContent=text;$('messages').append(d);$('messages').scrollTop=$('messages').scrollHeight}
+function setStatus(s){$('status').textContent=s}
+function escapeHtml(s){const d=document.createElement('div');d.textContent=String(s);return d.innerHTML}
+async function get(path){const r=await fetch(path);const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x}
+async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Chris-Token':TOKEN},body:JSON.stringify({...data,out_dir:out()})});const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x}
+function card(id,p){
+  const d=document.createElement('article');d.className='paper'+(p._selected!==false?' selected':'');d.dataset.id=id;
+  d.innerHTML='<input type="checkbox" aria-label="选择文献"><h3></h3><p class="meta"></p><p class="abstract"></p><p class="warning"></p><details><summary>编辑全部题录字段</summary><div class="fields"></div></details><button class="danger remove" style="margin-top:8px">移除</button>';
+  const title=d.querySelector('h3'),meta=d.querySelector('.meta');
+  function summary(){title.textContent=p.title||'（待补标题）';meta.textContent=[p.authors,p.venue,p.year].filter(Boolean).join(' · ');d.querySelector('.abstract').textContent=(p.abstract||'').slice(0,180)}
+  summary();d.querySelector('.warning').textContent=p.metadata_warning||'';
+  const check=d.querySelector('input[type=checkbox]');check.checked=p._selected!==false;
+  check.onchange=()=>{p._selected=check.checked;d.classList.toggle('selected',check.checked);count()};
+  const labels={title:'标题',authors:'作者',venue:'期刊 / 会议',year:'年份',doi:'DOI',url:'网址',id:'编号',abstract:'摘要',role:'角色',gist_cn:'中文概要',fit_tier:'贴合度分档',llm_usable_in:'可用于章节'};
+  for(const [key,label] of Object.entries(labels)){
+    const wrap=document.createElement('label');wrap.textContent=label;
+    const input=document.createElement(['abstract','gist_cn'].includes(key)?'textarea':'input');input.value=p[key]||'';
+    input.oninput=()=>{p[key]=input.value;summary()};wrap.append(input);d.querySelector('.fields').append(wrap);
+  }
+  d.querySelector('.remove').onclick=()=>{removed.add(id);papers.delete(id);d.remove();count()};return d;
+}
+function count(){$('paperCount').textContent=papers.size+' 篇 · 已选 '+[...papers.values()].filter(p=>p._selected!==false).length}
+function render(){const box=$('papers');box.replaceChildren();for(const [id,p] of papers)box.append(card(id,p));count()}
+function merge(rows){for(const p of rows||[]){const id=p.id||p.url||p.title;if(id&&!papers.has(id)&&!removed.has(id)){p._selected=true;papers.set(id,p);$('papers').append(card(id,p))}}count()}
+function events(job){$('events').innerHTML=(job.events||[]).slice(-80).map(e=>'<div class="event">'+escapeHtml(e.time+' · '+e.message)+'</div>').join('');merge(job.papers)}
+async function poll(id){
+  while(currentJob===id){const j=await get('/api/job?id='+encodeURIComponent(id));events(j);
+    if(j.status==='done'){say(j.result?.message||'任务完成。');setStatus('已完成');showProposal(j.result);return}
+    if(j.status==='failed')throw Error(j.error||'任务失败。');
+    await new Promise(resolve=>setTimeout(resolve,700));
+  }
+}
+async function start(path,data,message='Chris 正在处理，请稍候。'){
+  if(currentJob){say('当前任务仍在运行。你可以继续勾选和编辑题录，完成后再提交。');return}
+  currentJob='starting';$('outDir').disabled=true;
+  try{say(message);setStatus('处理中');const j=await post(path,data);currentJob=j.job_id;await poll(currentJob)}
+  catch(e){say(e.message);setStatus('需要处理')}
+  finally{currentJob=null;$('outDir').disabled=false;await load(false)}
+}
+async function load(reset=false){
+  if(statusLoading)return;statusLoading=true;const target=out();
+  try{const x=await get('/api/status?out_dir='+encodeURIComponent(target));if(target!==out())return;
+    if(reset||loadedOut!==target){papers=new Map();removed=new Set();render();merge(x.papers);loadedOut=target;$('proposal').replaceChildren()}
+    $('stages').innerHTML=x.artifacts.map(a=>'<div class="stage '+(a.exists?'ok':'')+'"><b>'+escapeHtml(a.file)+'</b><span>'+(a.exists?'已存在':'待生成')+'</span></div>').join('');
+    $('delivery').textContent=x.current+' '+(x.delivery.hint||'');$('undo').disabled=!x.can_undo;
+    if(!$('artifact').options.length)for(const a of x.artifacts){const option=document.createElement('option');option.value=a.file;option.textContent=a.file;$('artifact').append(option)}
+    if(!currentJob)setStatus('已连接');
+  }catch(e){setStatus(e.message)}finally{statusLoading=false}
+}
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');['search','paste','bib'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==b.dataset.tab))});
+$('search').onclick=()=>start('/api/search',{query:$('query').value,max_results:$('maxResults').value},'Chris 正在整理英文检索词并抓取 arXiv。');
+$('importPaste').onclick=()=>start('/api/import',{kind:'paste',text:$('paste').value},'Chris 正在逐条解析题录并补全可用元数据。');
+$('importBib').onclick=()=>start('/api/import',{kind:'bibtex',text:$('bibText').value},'Chris 正在解析 BibTeX。');
+$('bibFile').onchange=async e=>{try{const f=e.target.files[0];if(f){if(f.size>2000000)throw Error('BibTeX 文件请小于 2 MB。');$('bibText').value=await f.text()}}catch(err){say(err.message)}};
+$('add').onclick=()=>merge([{id:'manual:'+crypto.randomUUID(),title:'',authors:'',year:'',abstract:''}]);
+$('all').onclick=()=>{for(const p of papers.values())p._selected=true;render()};
+$('none').onclick=()=>{for(const p of papers.values())p._selected=p._selected===false;render()};
+$('confirm').onclick=()=>start('/api/confirm',{papers:[...papers.values()].filter(p=>p._selected!==false),topic:$('topic').value},'Chris 正在复用现有阅读 Agent 补齐字段，随后给你看写入预览。');
+$('continue').onclick=()=>start('/api/continue',{topic:$('topic').value},'Chris 正在副本中执行缺失阶段，完成后请查看并应用。');
+$('edit').onclick=()=>start('/api/edit',{stage:$('stage').value,request:$('editRequest').value,section:$('section').value,paragraph:$('paragraph').value,exact:$('exact').value},'Chris 正在生成修改预览。');
+function showProposal(x){
+  if(!x||!x.changes)return;const box=$('proposal');
+  box.innerHTML='<div class="notice">'+escapeHtml((x.message||'预览已生成')+' '+(x.location||''))+'</div>'+x.changes.map(c=>'<details class="diff"><summary>'+escapeHtml(c.change+' · '+c.file)+(c.truncated?'（文本显示前 16000 字符）':'')+'</summary><p class="small">修改前</p><pre>'+escapeHtml(c.before||'（无文本 / 二进制产物）')+'</pre><p class="small">修改后</p><pre class="after">'+escapeHtml(c.after||'（无文本 / 已移除）')+'</pre></details>').join('')+'<button class="primary" id="apply">应用这次预览</button>';
+  if(x.fragment){const compare=document.createElement('details');compare.className='diff';compare.open=true;compare.innerHTML='<summary>本次局部修改：前后对比</summary><pre>'+escapeHtml(x.fragment.before)+'</pre><pre class="after">'+escapeHtml(x.fragment.after)+'</pre>';box.insertBefore(compare,box.querySelector('#apply'))}
+  const target=out();box.querySelector('#apply').onclick=async()=>{try{if(currentJob)throw Error('请等当前任务完成后再应用。');if(out()!==target)throw Error('目录已切换，请重新生成预览。');const r=await post('/api/apply',{proposal_id:x.proposal_id});say(r.message);await load(true)}catch(e){say(e.message)}};
+  box.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+$('undo').onclick=async()=>{try{if(currentJob)throw Error('请等当前任务完成后再撤销。');say((await post('/api/undo',{})).message);await load(true)}catch(e){say(e.message)}};
+function openChat(){$('chat').hidden=false;$('chatInput').focus()}
+$('open').onclick=openChat;$('homeOpen').onclick=openChat;$('close').onclick=()=>{$('chat').hidden=true;$('open').focus()};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('chat').hidden)$('close').click()});
+$('chatForm').onsubmit=e=>{
+  e.preventDefault();const q=$('chatInput').value.trim();if(!q)return;$('chatInput').value='';say(q,'user');$('editRequest').value=q;
+  if(/^(继续|续跑|运行剩余)/.test(q))$('continue').click();
+  else if(/^(撤销|回退)/.test(q))$('undo').click();
+  else if(/^(找|搜索|检索)|帮我找|帮我搜/.test(q)){$('query').value=q;$('search').click()}
+  else start('/api/edit',{stage:'auto',request:q,section:$('section').value,paragraph:$('paragraph').value,exact:$('exact').value},'Chris 正在识别要修改的阶段与位置。');
+};
+$('readArtifact').onclick=async()=>{try{const x=await get('/api/artifact?out_dir='+encodeURIComponent(out())+'&file='+encodeURIComponent($('artifact').value));$('artifactText').textContent=x.text||'该产物尚未生成。'}catch(e){say(e.message)}};
+$('load').onclick=()=>load(true);$('outDir').onchange=()=>load(true);load(true);
+setInterval(()=>{if(!$('chat').hidden)load(false)},3000);
+if(new URLSearchParams(location.search).has('open'))openChat();
+</script>
+</body></html>

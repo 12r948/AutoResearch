@@ -81,18 +81,8 @@ CORE_SECTIONS_SURVEY = [
     ("结论与展望", ["结论与展望", "结论"]),
     ("参考文献", ["参考文献"]),
 ]
-# 系统/软件设计型核心章节（不做实验，讲需求/架构/模块/验证）：
-CORE_SECTIONS_DESIGN = [
-    ("摘要", ["摘要"]),
-    ("绪论", ["绪论"]),
-    ("需求分析", ["需求分析"]),
-    ("总体架构设计", ["总体架构设计", "总体架构"]),
-    ("核心模块设计与实现", ["核心模块设计与实现", "模块设计", "模块实现"]),
-    ("关键技术与难点", ["关键技术与难点", "关键技术"]),
-    ("系统验证与测试", ["系统验证与测试", "验证与测试"]),
-    ("结论与展望", ["结论与展望", "结论"]),
-    ("参考文献", ["参考文献"]),
-]
+# 理论研究型核心章节从注册表推导。
+
 
 
 def _paper_type_of(md: str) -> str:
@@ -107,14 +97,9 @@ def _paper_type_of(md: str) -> str:
     _heads = " ".join(re.findall(r'^#{1,4}\s+(.*)$', md, re.M))
     if "文献检索与分析方法" in _heads or "各主题研究现状" in _heads:
         return "survey"
-    if "需求分析" in _heads and "总体架构设计" in _heads:
-        return "system_design"
-    if "研究设计与案例选择" in _heads or "案例分析" in _heads:
-        return "case_study"
-    if "需求与约束" in _heads and "实施过程" in _heads:
-        return "technical_report"
-    if "研究问题与目标" in _heads and "技术路线与可行性" in _heads:
-        return "research_proposal"
+    if "理论框架与核心命题" in _heads or "推演与论证" in _heads:
+        return "theory"
+
     return "method_comparison"
 REC_SECTIONS = [
     ("研究局限", ["局限性", "研究局限"]),
@@ -151,9 +136,7 @@ def check_structure(md: str):
     _pt = _paper_type_of(md)
     if _pt == "survey":
         _core = CORE_SECTIONS_SURVEY
-    elif _pt == "system_design":
-        _core = CORE_SECTIONS_DESIGN
-    elif _pt in ("case_study", "technical_report", "research_proposal"):
+    elif _pt == "theory":
         _core = _core_from_registry(_pt)
     else:
         _core = CORE_SECTIONS
@@ -368,31 +351,15 @@ _NON_EXP_CRITERIA = {
         ("争论与共识", "研究趋势与争论", r'争论|分歧|共识|争议|不同观点|相左'),
         ("趋势与开放问题", "开放问题与未来方向", r'趋势|开放|未来|尚未解决|挑战'),
     ],
-    "system_design": [
-        ("需求与约束", "需求分析", r'功能|非功能|需求|用例|约束'),
-        ("架构与模块划分", "总体架构设计", r'架构|分层|模块|组件|接口'),
-        ("关键技术选型", "关键技术与难点", r'算法|技术选型|协议|框架|难点'),
-        ("验证与测试方案", "系统验证与测试", r'测试|验证|指标|用例|压测'),
-    ],
-    "case_study": [
-        ("资料类型与来源", "研究设计与案例选择", r'资料|文档|访谈|问卷|记录|来源'),
-        ("分析框架", "理论基础与文献回顾", r'框架|模型|维度|理论'),
-        ("事实与推断分离", "案例分析", r'素材事实|本文推断|推断|表明'),
-        ("多源交叉印证", "案例分析", r'交叉|印证|三角|多源|相互验证|对照'),
-    ],
-    "technical_report": [
-        ("实施过程", "实施过程", r'阶段|步骤|工作项|流程|里程碑'),
-        ("问题与处置", "问题与改进", r'问题|风险|处置|解决|改进|偏差'),
-        ("验收与指标", "结果与验证", r'验收|指标|验证|测试|对比'),
-        ("可复现性", None, r'环境|版本|配置|部署|复现'),
-    ],
-    "research_proposal": [
-        ("研究问题", "研究问题与目标", r'研究问题|目标|假设|边界'),
-        ("方法路线", "研究内容与方法", r'方法|路线|方案|设计'),
-        ("进度安排", "进度安排与预期成果", r'进度|阶段|时间|安排|计划'),
-        ("可行性", "技术路线与可行性", r'可行性|条件|基础|风险|保障'),
+    "theory": [
+        ("理论依据", "概念界定与理论基础", r'理论|来源|依据|概念|定义|文献'),
+        ("核心命题", "理论框架与核心命题", r'命题|前提|假设|条件|框架'),
+        ("推演论证", "推演与论证", r'推演|推导|论证|前提|反例|证明'),
+        ("抽象性与适用边界", "讨论与适用边界", r'抽象|普遍|适用|边界|限制|条件'),
     ],
 }
+
+
 
 
 def _chapter_text(md: str, name: str | None) -> str:
@@ -418,13 +385,13 @@ def _chapter_text(md: str, name: str | None) -> str:
 def _methodology_non_exp(md: str, paper_type: str):
     """非实验型的方法维度：按类型看「该做的事有没有做」，不拿消融/基线扣分。
 
-    综述没有对比基线、设计报告没有消融实验、开题报告还没做实验——用实验型
+    综述与理论研究不开展确定性实验——用实验型
     标尺量它们，只会得到与论文质量无关的低分。
 
     判定落在**对应章节**上，而不是全文任意出现关键词：要求该章确有实质篇幅
     （≥250 字）且含该要素，避免「全文随便提过一句」就拿满分。
     """
-    crit = _NON_EXP_CRITERIA.get(paper_type) or _NON_EXP_CRITERIA["technical_report"]
+    crit = _NON_EXP_CRITERIA.get(paper_type) or _NON_EXP_CRITERIA["theory"]
     issues, hit = [], 0
     for name, chap, pat in crit:
         body = _chapter_text(md, chap)
@@ -1022,8 +989,7 @@ def _ground_truth_for(paper_type: str, base_dir, analysis: dict, cands) -> dict:
 
     - method_comparison：沿用实验产物 03_experiment.json 的指标/方法清单（原行为）。
     - survey：事实基础是 01_literature.json 的文献清单 + 真实摘要节选。
-    - system_design：事实基础是 task_spec.json 的 system_spec
-      （技术栈/需求/架构/模块/验证）；不得编造规格外技术或实测结果数字。
+    - theory：事实基础为 theory_spec 与真实文献；不得编造证明、数字或实验结论。
     """
     base_dir = Path(base_dir)
     # 非实验型：文献摘要与写作端同源。method_comparison 不看文献摘要（它看实验产物）。
@@ -1061,73 +1027,16 @@ def _ground_truth_for(paper_type: str, base_dir, analysis: dict, cands) -> dict:
         return {"gt": "\n".join(bits), "lit_count": len(papers),
                 "abstracts_grounded": bool(_ab)}
 
-    if paper_type == "system_design":
-        ss: dict = {}
-        sp = base_dir / "task_spec.json"
-        _title = ""
-        if sp.exists():
-            try:
-                s = json.loads(sp.read_text(encoding="utf-8"))
-                ss = s.get("system_spec") or {}
-                _title = s.get("title") or s.get("topic") or ""
-            except Exception:
-                ss = {}
-        papers = []
-        lp = base_dir / "01_literature.json"
-        if lp.exists():
-            try:
-                d = json.loads(lp.read_text(encoding="utf-8"))
-                papers = d.get("papers") or []
-            except Exception:
-                papers = []
-        bits = ["【本文为系统/软件设计型，零编造事实基础 = 下方 system_spec】",
-                f"系统主题：{_title}"]
-        if ss.get("tech_stack"):
-            bits.append("技术栈：" + "、".join(ss["tech_stack"]))
-        if isinstance(ss.get("requirements"), dict):
-            rq = ss["requirements"]
-            if rq.get("functional"):
-                bits.append("功能需求：" + "；".join(rq["functional"]))
-            if rq.get("non_functional"):
-                bits.append("非功能需求：" + "；".join(rq["non_functional"]))
-        if isinstance(ss.get("architecture"), dict):
-            ar = ss["architecture"]
-            if ar.get("layers"):
-                bits.append("架构分层：" + "；".join(ar["layers"]))
-            if ar.get("data_flow"):
-                bits.append("数据流向：" + ar["data_flow"])
-        if isinstance(ss.get("modules"), list):
-            for m in ss["modules"]:
-                bits.append(f"模块[{m.get('name', '')}]：{m.get('responsibility', '')}"
-                            + (f"（关键技术：{m.get('key_algorithms')}）" if m.get("key_algorithms") else ""))
-        if ss.get("key_techniques"):
-            bits.append("关键技术：" + "；".join(ss["key_techniques"]))
-        if isinstance(ss.get("validation"), dict):
-            v = ss["validation"]
-            if v.get("strategy"):
-                bits.append("验证策略：" + v["strategy"])
-            if v.get("test_cases"):
-                bits.append("验收测试用例（目标值，非实测结果）：" + "；".join(v["test_cases"]))
-        bits.append("零编造约束：正文只能基于以上 system_spec 展开；不得编造规格之外的技术/组件，"
-                    "也不得编造实际运行得到的测试结果数字（只能写『验收目标/设计为…』，未给出的指标一律不写）。")
-        if papers:
-            bits.append("")
-            bits.append(f"【本文引用的参考文献（共 {len(papers)} 篇，编号 [1]–[{len(papers)}] 均属有效引用）】")
-            for i, p in enumerate(papers[:60], 1):
-                bits.append(f"[{i}] {p.get('authors', '')}《{p.get('title', '')}》")
-        if _ab:
-            bits += ["", "【以下为真实摘要节选，与写作端事实包逐字一致；正文据此转述文献不算编造】", _ab]
-        return {"gt": "\n".join(bits), "lit_count": len(papers),
-                "abstracts_grounded": bool(_ab)}
 
-    if paper_type in ("case_study", "technical_report", "research_proposal"):
-        # 通用：其余 spec 驱动型 —— 事实基础是 task_spec.json 里该类型声明的素材段。
+
+    if paper_type == "theory":
+        # 通用：理论研究型 —— 事实基础是 task_spec.json 里该类型声明的素材段。
         try:
             from paper.paper_type_specs import TYPE_SPECS, render_block as _rb
             _bk = TYPE_SPECS[paper_type]["spec_block"]
             _label = TYPE_SPECS[paper_type]["label"]
         except Exception:  # pragma: no cover
-            _bk, _label = "system_spec", paper_type
+            _bk, _label = "theory_spec", "理论研究型"
         block: dict = {}
         _title = ""
         sp = base_dir / "task_spec.json"
@@ -1150,7 +1059,7 @@ def _ground_truth_for(paper_type: str, base_dir, analysis: dict, cands) -> dict:
             bits.extend(_rb(block))
         else:
             bits.append(f"（task_spec.json 未提供 {_bk}：正文不得虚构任何具体参数、数据或实测结果）")
-        bits.append("零编造约束：正文只能基于以上素材展开，不得引入素材外的技术、组件、数字或实测结果；"
+        bits.append("零编造约束：正文只能依据上述理论来源、概念、命题与推演路径，不得编造证明、数字或实验结论；"
                     "素材给的是目标值时只能写『目标为…』『验收标准为…』；素材未给出的信息一律不写。")
         if papers:
             bits.append("")
@@ -1162,7 +1071,17 @@ def _ground_truth_for(paper_type: str, base_dir, analysis: dict, cands) -> dict:
         return {"gt": "\n".join(bits), "lit_count": len(papers),
                 "abstracts_grounded": bool(_ab)}
 
-    # method_comparison（默认）：沿用实验产物
+    # method_comparison（默认）：沿用实验产物；仅在用户提供可选素材时追加其来源说明。
+    try:
+        from paper.paper_type_specs import empirical_fact_block
+        spec_path = base_dir / "task_spec.json"
+        spec = json.loads(spec_path.read_text(encoding="utf-8")) if spec_path.exists() else {}
+        empirical = empirical_fact_block(spec)
+    except Exception:
+        empirical = ""
+    if empirical:
+        return {"gt": _ground_truth(analysis) + "\n\n" + empirical,
+                "lit_count": (len(cands) if cands else 0), "abstracts_grounded": False}
     return {"gt": _ground_truth(analysis), "lit_count": (len(cands) if cands else 0),
             "abstracts_grounded": False}
 
@@ -1450,7 +1369,7 @@ def run(paper_path, lit_candidates=None, store=None, out_path=None, mode: str = 
     _lj_bad = False
     try:
         # 零编造评审的「事实基础」按论文类型选择：方法对比型用实验产物，
-        # 综述型用文献清单，设计型用 system_spec（避免把空实验桩误判为「0 篇/无事实」）。
+        # 综述型用文献清单，理论研究型用 theory_spec（避免把空实验桩误判为「0 篇/无事实」）。
         _pt = _paper_type_of(md)
         _base = Path(paper_path).resolve().parent.parent
         _gt_info = _ground_truth_for(_pt, _base, _aj, cands)

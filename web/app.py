@@ -73,17 +73,18 @@ def run_pipeline(task_id: str, mode: str, topic: str, dataset: str, rounds: int,
         cmd += ["plan", "--topic", topic, "--out", str(out_dir)]
         if paper_type and paper_type != "method_comparison":
             cmd += ["--paper-type", paper_type]
-        # 论文类型素材（system_spec / case_spec / ...）：写盘后由 --spec-extra 挂载
-        if type_material:
-            try:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                _extra = out_dir / "_spec_extra.json"
-                _extra.write_text(
-                    json.dumps({"material": type_material}, ensure_ascii=False, indent=2),
-                    encoding="utf-8")
-                cmd += ["--spec-extra", str(_extra)]
-            except Exception as _e:  # noqa: BLE001
-                print(f"[server] 类型素材写入失败，忽略：{_e}")
+
+    # 论文类型素材（empirical_spec / theory_spec）：写盘后由 --spec-extra 挂载
+    if type_material and paper_type != "survey":
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            _extra = out_dir / "_spec_extra.json"
+            _extra.write_text(
+                json.dumps({"material": type_material}, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            cmd += ["--spec-extra", str(_extra)]
+        except Exception as _e:  # noqa: BLE001
+            print(f"[server] 类型素材写入失败，忽略：{_e}")
 
     # 数据集来源优先级：网址 > 上传文件 > 内置/自动
     if data_url:
@@ -490,9 +491,10 @@ class Handler(BaseHTTPRequestHandler):
             from paper.thesis_template import paper_type_registry
             _valid_pt = set(paper_type_registry().keys())
         except Exception:  # noqa: BLE001
-            _valid_pt = {"method_comparison", "survey", "system_design"}
+            _valid_pt = {"method_comparison", "survey", "theory"}
         if paper_type not in _valid_pt:
-            paper_type = "method_comparison"
+            self._json({"error": "论文类型只支持 method_comparison / survey / theory"}, 400)
+            return
         # 论文类型素材：前端传 JSON 对象（或 JSON 字符串），原样转交 --spec-extra
         type_material = data.get("type_material")
         if isinstance(type_material, str):
@@ -501,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 type_material = None
         if not isinstance(type_material, dict) or not type_material:
+            type_material = None
+        if paper_type == "survey":
             type_material = None
         rounds = int(data.get("rounds", 3))
         api_key = (data.get("api_key") or "").strip() or None

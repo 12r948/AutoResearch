@@ -142,41 +142,31 @@ LLM_EXTRA_BODY={}
 
 ## 论文类型（`--paper-type`）
 
-系统支持**六种**可插拔论文类型，`plan` / `run` / `from_title` 都接受 `--paper-type`
-（默认 `method_comparison`），网页端在「论文类型」下拉里提供同样的六项：
+新流程只接受三类，`plan` / `run` / `from_title` 与网页使用相同注册表：
 
-| `paper_type` | 含义 | 是否跑确定性实验 | 章节骨架 | 零编造约束 |
-|---|---|---|---|---|
-| `method_comparison` | 方法对比型实证研究 | 是（训练/评估/统计检验） | 8 章实证骨架 | 数字全部来自实验 JSON |
-| `survey` | 文献综述型 | 否（只抓文献、做分类梳理） | 绪论→检索方法→分类框架→研究现状→趋势争论→开放问题→结论 | 只引用 `01_literature.json` 真实文献 |
-| `system_design` | 系统/软件设计型 | 否（需求→架构→模块→验证） | 同左，7 章 | 只依据 `system_spec` |
-| `case_study` | 案例研究型 | 否（理论框架→案例剖析→启示） | 绪论→理论回顾→研究设计→案例背景→案例分析→讨论→结论 | 只依据 `case_spec` + 真实文献 |
-| `technical_report` | 工程实践报告型 | 否（需求→方案→实施→验收） | 概述→需求约束→方案设计→实施→结果验证→问题改进→总结 | 只依据 `project_spec` + 真实文献 |
-| `research_proposal` | 研究方案设计型（开题） | 否（问题→现状→方法→路线→进度） | 背景→现状→问题目标→内容方法→技术路线→进度→结语 | 只依据 `proposal_spec` + 真实文献 |
+| 内部 key | 显示名与定义 | 实验与素材 |
+|---|---|---|
+| `method_comparison` | 实证研究型：①样本与数据收集 ②调查对象的基本情况 ③数据分析 | **实证研究型沿用实验流水线，素材为可选补充**。实验引擎、真实指标、八章实证骨架与实验有效硬门保持原样；可选 `empirical_spec` 只进入写作事实前缀，不覆盖实验结果。 |
+| `survey` | 综述型：对某一领域或某一问题的研究进展进行全面、系统的评价和概括 | 只用检索到的真实文献，不读取用户素材；原七章骨架保留。 |
+| `theory` | 理论研究型：以阐述某一学科理论、方法、原理为主要目的，具有抽象性和普遍性 | 非实验型；必须提供 `theory_spec`，含 `theory_source`、`core_propositions`、`key_concepts`（term/definition）、`reasoning_path`、`scope`。 |
 
-非实验型不跑实验引擎：`run_task` 写一份带 `paper_type` 标记的 `03_experiment.json` 桩，
-闸门 G01（实验有效硬门）按注册表 `requires_experiment` 自动豁免；G04 零编造硬门仍生效——
-综述只引真实文献，设计/案例/报告只依据你给的素材，素材没给的数字一律不写。
+理论研究六章为：绪论 → 概念界定与理论基础 → 理论框架与核心命题 → 推演与论证 → 讨论与适用边界 → 结论。
+不得把给定命题当作已获证明的事实，不得虚构数字、理论证明或实验结论。模型不可用时只输出标记明确的骨架，仍由质量闸门拒绝不完整交付。
 
 ```bash
-# 文献综述：给主题即可，不用数据集
-python auto_research.py plan --topic "基于机器学习的心血管疾病风险预测研究进展" \
-    --paper-type survey --out out_survey
-
-# 系统设计：在 spec 里给 system_spec（技术栈/需求/架构/模块/验证）
-python auto_research.py run --spec my_design_spec.json --paper-type system_design --out out_design
-
-# 任意素材型类型：把素材写在单独 JSON 里，用 --spec-extra 挂载
-#   {"material": {"subject": "...", "background": "...", ...}}
-python auto_research.py plan --topic "县域中学课后服务质量提升路径" \
-    --paper-type case_study --out out_case --spec-extra my_case.json
+python auto_research.py plan --topic "某领域研究进展" --paper-type survey --out out_survey
+python auto_research.py run --spec my_theory_spec.json --paper-type theory --out out_theory
+# 默认实验链路不变；可选补充材料用 {"material": {"sample_and_data_collection":"...", "subject_profile":"...", "data_analysis":"..."}}
+python auto_research.py run --spec examples/spec_demo_heart.json --out out_heart
+python auto_research.py run --spec examples/spec_demo_heart.json --spec-extra empirical_material.json --out out_heart_material
 ```
 
-**加一种新论文类型**只改两处：`paper/thesis_template.py` 的 `PAPER_TYPES` 登记章节骨架，
-`paper/paper_type_specs.py` 的 `TYPE_SPECS` 登记素材来源/分章提示/兜底文案。
-统一构建器 `_build_non_experimental`、闸门、评审都会自动适配，不用再写 builder。
-逐类型自检：`python verify_multitype.py`（加 `--eval` 连评审官一起跑，
-加 `--rounds 2` 让**评审官抓到编造**时带意见重写一轮再复评，取分高的一版）。
+`theory_spec` 可直接置于任务规格中，也可通过 `--spec-extra` 的 `material` 挂载；实证型对应 `empirical_spec`。综述型忽略用户素材。
+已移除的四类只用于历史产物展示，不是新建选项；命令行和运行入口会拒绝旧类型。
+类型自检：`python paper/paper_type_specs.py`；非实验型演示：`python verify_multitype.py --types survey,theory`。
+模型写作与实验执行均保留原有事实约束；综述/理论的非实验分流按注册表判断。
+
+
 
 **写之前先查素材够不够**：`python paper/spec_check.py --spec task_spec.json`
 会列出缺哪些字段、哪些偏薄，结果同时落 `00_spec_check.json`。零编造意味着

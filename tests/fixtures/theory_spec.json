@@ -1,0 +1,30 @@
+{
+  "paper_type": "theory",
+  "title": "理论命题的前提约束与适用边界研究",
+  "topic": "理论命题的前提约束与适用边界",
+  "literature_query": "theoretical reasoning assumptions scope conditions",
+  "institution_mode": "general",
+  "theory_spec": {
+    "theory_source": "以资料中明确给出的概念定义、理论前提与可核对文献为依据；未给出的前提不自行增补。",
+    "core_propositions": [
+      "在明确的概念边界内讨论前提与结论之间的逻辑关系。",
+      "命题的适用性受材料声明的前提条件约束。"
+    ],
+    "key_concepts": [
+      {
+        "term": "理论前提",
+        "definition": "推演中明确声明并作为条件使用的论述。"
+      },
+      {
+        "term": "适用边界",
+        "definition": "命题能够成立所要求的条件与不适用情形。"
+      }
+    ],
+    "reasoning_path": [
+      "界定核心概念并列出前提。",
+      "逐步说明前提如何支持命题，区分推断与既有文献观点。",
+      "讨论反例、限制条件与不适用情形。"
+    ],
+    "scope": "本文只做给定概念与命题的理论论证，不以理论推演替代实验检验，不声称获得实测结论。"
+  }
+}
