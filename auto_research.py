@@ -34,8 +34,8 @@ try:  # 论文类型注册表（v3 可插拔骨架）
     PAPER_TYPE_CHOICES = list(_paper_types().keys())
 except Exception:  # noqa: BLE001
     def _is_exp(pt):
-        return pt in (None, "", "method_comparison")
-    PAPER_TYPE_CHOICES = ["method_comparison"]
+        return pt not in ("survey", "theory")
+    PAPER_TYPE_CHOICES = ["method_comparison", "survey", "theory"]
 
 ROOT = Path(__file__).resolve().parent
 ANALYSIS_ENGINE = ROOT / "engine" / "analysis_engine.py"
@@ -209,6 +209,14 @@ def run_task(spec: dict, out_dir, make_paper: bool = True, mode: str = "general"
     返回 dict：{analysis, out_dir, paper(路径或None), errors(list)}
     mode: general（默认，通用学术标准）或 sztu（深圳技术大学预设）。
     """
+    paper_type = spec.get("paper_type") or "method_comparison"
+    if paper_type not in PAPER_TYPE_CHOICES:
+        raise ValueError(f"不再支持新建该论文类型：{paper_type}；可选 {PAPER_TYPE_CHOICES}")
+    if paper_type == "theory":
+        from paper.spec_check import check_spec
+        checked = check_spec(paper_type, spec)
+        if not checked["ok"]:
+            raise ValueError("理论研究型缺少必要素材：" + "、".join(checked["missing"]))
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -390,7 +398,7 @@ def run_task(spec: dict, out_dir, make_paper: bool = True, mode: str = "general"
     _t_stage = time.time()
 
     # 3) 确定性分析（ExperimentAgent 封装，写 project memory）
-    #    非实验型论文（survey / system_design）跳过实验引擎，写一份标记 paper_type 的桩
+    #    非实验型论文（survey / theory）跳过实验引擎，写一份标记 paper_type 的桩
     #    产物，使下游闸门/评审按类型豁免「实验有效」硬门，且不依赖实验事实做零编造门。
     paper_type = spec.get("paper_type", "method_comparison")
     result: dict = {"analysis": None, "out_dir": str(out_dir), "paper": None, "errors": []}
@@ -723,8 +731,8 @@ def _merge_spec_extra(spec: dict, path: str | None) -> dict:
     """把用户提供的 JSON 素材合并进 spec。
 
     约定：文件里若含 ``material`` 字段（dict），则视为「论文类型素材」，
-    按 paper_type 声明的 spec_block（system_spec / case_spec / project_spec /
-    proposal_spec）挂载；其余顶层键直接覆盖 spec。
+    按 paper_type 声明挂载到 empirical_spec（可选）或 theory_spec（必需）；
+    survey 不消费用户素材。实验配置不由 material 修改。
     """
     if not path:
         return spec
@@ -738,6 +746,10 @@ def _merge_spec_extra(spec: dict, path: str | None) -> dict:
         print(f"[warn] --spec-extra 解析失败：{e}")
         return spec
     if not isinstance(extra, dict):
+        return spec
+    pt = spec.get("paper_type") or "method_comparison"
+    if pt == "survey":
+        print("[spec-extra] 综述型只使用检索文献，忽略用户素材")
         return spec
     mat = extra.pop("material") if isinstance(extra.get("material"), dict) else None
     for k, v in extra.items():
@@ -940,6 +952,9 @@ def cmd_iterate(args) -> int:
         spec = pa.run(args.topic, None, None, None, data_override)
         out_dir = Path(args.out) / "round_1"
         out_dir.mkdir(parents=True, exist_ok=True)
+        material_spec = _merge_spec_extra({"paper_type": "method_comparison"}, getattr(args, "spec_extra", ""))
+        if "empirical_spec" in material_spec:
+            spec["empirical_spec"] = material_spec["empirical_spec"]
         res = run_task(spec, out_dir, make_paper=not args.no_paper)
         print(json.dumps({"round": 1, "best": res["analysis"].get("best_method"),
                           "paper": res["paper"], "errors": res["errors"]},
@@ -966,6 +981,9 @@ def cmd_iterate(args) -> int:
                     out_dir=out_dir, top_n=_lit_top_n())
             except Exception as e:  # noqa: BLE001
                 print(f"[literature] 检索失败（不影响主流程）：{e}")
+        material_spec = _merge_spec_extra({"paper_type": "method_comparison"}, getattr(args, "spec_extra", ""))
+        if "empirical_spec" in material_spec:
+            prev_spec["empirical_spec"] = material_spec["empirical_spec"]
         res = run_task(prev_spec, out_dir, make_paper=not args.no_paper, mode=args.mode)
         prev_result = res["analysis"]
         _ds_items = prev_spec.get("datasets") or []
@@ -1596,7 +1614,7 @@ def cmd_from_title(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="通用 Auto Research 入口：agent 喂 spec，它跑分析并产出论文"
+        description="AutoResearch：method_comparison（实证研究型）/ survey（综述型）/ theory（理论研究型）"
     )
     sub = ap.add_subparsers(dest="cmd")
 
@@ -1608,9 +1626,7 @@ def main() -> int:
                     help="机构模式：general（默认，通用学术标准）或 sztu（深圳技术大学预设）")
     rp.add_argument("--paper-type", default="method_comparison",
                     choices=PAPER_TYPE_CHOICES,
-                    help="论文类型：method_comparison（默认，方法对比型实证）/ survey（文献综述型）/ "
-                         "system_design（系统·软件设计型）/ case_study（案例研究型）/ "
-                         "technical_report（工程实践报告型）/ research_proposal（研究方案·开题型）")
+                    help="论文类型：method_comparison（默认，实证研究型）/ survey（综述型）/ theory（理论研究型）")
     rp.add_argument("--spec-extra", default="",
                     help="论文类型素材 JSON（含 material 字段时按类型挂到对应 spec_block）")
     rp.set_defaults(func=cmd_run)
@@ -1632,7 +1648,7 @@ def main() -> int:
                     help="机构模式：general（默认，通用学术标准）或 sztu（深圳技术大学预设）")
     pp.add_argument("--paper-type", default="method_comparison",
                     choices=PAPER_TYPE_CHOICES,
-                    help="论文类型：method_comparison（默认）/ survey（文献综述型）/ system_design（系统·软件设计型）")
+                    help="论文类型：method_comparison（默认，实证研究型）/ survey（综述型）/ theory（理论研究型）")
     pp.add_argument("--spec-extra", default="",
                     help="论文类型素材 JSON（含 material 字段时按类型挂到对应 spec_block）")
     pp.set_defaults(func=cmd_plan)
@@ -1651,6 +1667,7 @@ def main() -> int:
     ip.add_argument("--no-paper", action="store_true", help="只跑分析，不出论文")
     ip.add_argument("--mode", default="general",
                     help="机构模式：general（默认，通用学术标准）或 sztu（深圳技术大学预设）")
+    ip.add_argument("--spec-extra", default="", help="可选 empirical_spec 写作素材；不替代实验")
     ip.set_defaults(func=cmd_iterate)
 
     fp = sub.add_parser("from_title", help="给老师给的论文题目/方向，确定性解析并出论文（不依赖 LLM）")
@@ -1678,7 +1695,7 @@ def main() -> int:
                     help="机构模式：general（默认，通用学术标准）或 sztu（深圳技术大学预设）")
     fp.add_argument("--paper-type", default="method_comparison",
                     choices=PAPER_TYPE_CHOICES,
-                    help="论文类型：method_comparison（默认）/ survey（文献综述型）/ system_design（系统·软件设计型）")
+                    help="论文类型：method_comparison（默认，实证研究型）/ survey（综述型）/ theory（理论研究型）")
     fp.add_argument("--spec-extra", default="",
                     help="论文类型素材 JSON（含 material 字段时按类型挂到对应 spec_block）")
     fp.set_defaults(func=cmd_from_title)

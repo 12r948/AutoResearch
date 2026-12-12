@@ -1,4 +1,4 @@
-"""非实验型论文的「类型规格」——把「素材 → 分章提示 → 兜底文案」声明成数据。
+"""论文的「类型规格」（实证型仅登记可选素材，构建路径保持独立）——把「素材 → 分章提示 → 兜底文案」声明成数据。
 
 设计目标（可扩展性）
 --------------------
@@ -15,10 +15,9 @@
 ----------
 每种类型只允许使用自己声明的素材：
 - ``literature``     ：01_literature.json（题名/作者/来源/年份/链接，**无摘要无指标**）
-- ``system_spec``    ：task_spec.json 的 system_spec
-- ``case_spec``      ：task_spec.json 的 case_spec
-- ``project_spec``   ：task_spec.json 的 project_spec
-- ``proposal_spec``  ：task_spec.json 的 proposal_spec
+- ``theory_spec``    ：理论研究必须提供的理论来源、命题、概念、推演路径与边界
+- ``empirical_spec`` ：实证研究可选补充材料，不覆盖实验事实
+
 
 模型只能在这些素材范围内写，不得引入素材外的数字、技术、实验结论。
 """
@@ -120,6 +119,22 @@ def render_block(block, prefix: str = "") -> list[str]:
     return out
 
 
+def empirical_fact_block(spec: dict) -> str:
+    """仅生成可选写作前缀；缺失或空对象返回空串，不改变既有提示。"""
+    block = spec.get("empirical_spec")
+    if not isinstance(block, dict) or not block:
+        return ""
+    lines = render_block(block)
+    if not lines:
+        return ""
+    return ("# 实证研究可选素材（empirical_spec，用户提供，未经实验引擎核验）\n"
+            "样本与数据收集 / 调查对象的基本情况 / 数据分析背景：\n"
+            + "\n".join(lines)
+            + "\n仅作对应背景的补充说明；不得覆盖或改写 03_experiment.json 的真实指标、"
+              "基线、方差、消融和显著性结论；材料与实验冲突时以实验产物为准。"
+              "不得把调查陈述写成实验测量，不得增补未给出的数字。")
+
+
 def _spec_material(paper_type: str, spec: dict, block_key: str, label: str,
                    extra_rules: list[str] | None = None) -> str:
     """spec 类素材的统一事实包。"""
@@ -197,6 +212,13 @@ def build_fact_pack(paper_type: str, spec: dict, refs: list,
 
     s = TYPE_SPECS[paper_type]
     material = s["material"]
+    if material == "experiment":
+        return empirical_fact_block(spec), stats
+    if paper_type == "theory":
+        from paper.spec_check import check_spec
+        result = check_spec("theory", spec)
+        if not result["ok"]:
+            raise ValueError("理论研究型缺少必要素材：" + "、".join(result["missing"]))
     if material == "literature":
         base = _literature_material(spec, refs, references_block, ab_text)
         if s.get("with_spec_block"):
@@ -244,7 +266,7 @@ _COMMON_PRE = "请严格基于以上事实素材撰写"
 TYPE_SPECS: dict[str, dict] = {
     # ══════════════════════════════════════════════════════════════════
     "survey": {
-        "label": "文献综述型",
+        "label": "综述型",
         "material": "literature",
         "field_alias": {"method_survey": "retrieval_method"},
         "cite_block_at": "intro",
@@ -275,142 +297,51 @@ TYPE_SPECS: dict[str, dict] = {
         "fallback": "survey",
     },
     # ══════════════════════════════════════════════════════════════════
-    "system_design": {
-        "label": "系统/软件设计型",
-        "material": "literature+spec",
-        "spec_block": "system_spec",
-        "spec_label": "系统设计",
-        "field_alias": {},
-        "cite_block_at": None,
-        "related_work_after": "requirements",
-        "extras": [("### 7.0 本文设计亮点与独立见解", "innovations"),
-                   ("### 7.1 系统局限", "limitations")],
-        "batches": [
-            {"max_tokens": 4096, "fields": ["abstract", "keywords", "abstract_en", "keywords_en", "intro", "requirements"], "prompt":
-                _COMMON_PRE + "系统/软件设计类论文的前置与第 1–2 章，输出 JSON：\n"
-                '{"abstract":"250-350字中文摘要（第三人称）：系统要解决的问题、采用的核心技术/架构、主要设计与验证安排",\n'
-                '  "keywords":"3-4个中文关键词，用；分隔",\n'
-                '  "abstract_en":"与中文摘要严格一致的英文摘要",\n'
-                '  "keywords_en":"对应的英文关键词，逗号分隔",\n'
-                '  "intro":"绪论正文 3 段（直接写正文）：①问题背景与意义；②现有方案不足；③本文工作目标与范围",\n'
-                '  "requirements":"第2章「需求分析」正文（不少于 600 字）：功能性需求（分点说明各模块职责）与非功能性需求（性能/可用/安全/可维护），须与素材一致"}'},
-            {"max_tokens": 4096, "fields": ["architecture", "modules", "tech"], "prompt":
-                _COMMON_PRE + "第 3–5 章，输出 JSON：\n"
-                '{"architecture":"第3章「总体架构设计」正文（不少于 700 字）：分层/模块划分、各层职责、数据流向，须与素材中的架构描述一致",\n'
-                '  "modules":"第4章「核心模块设计与实现」正文（不少于 1200 字）：逐模块说明职责、关键数据结构、接口与核心算法要点。各模块的输入输出、标签类别必须与素材 modules 描述逐字一致，不得写成不同类别或增删类别，不得虚构未声明的接口或功能。",\n'
-                '  "tech":"第5章「关键技术与难点」正文（不少于 600 字）：关键技术选型理由、实现中的主要难点与应对"}'},
-            {"max_tokens": 3072, "fields": ["validation", "conclusion", "innovations", "limitations"], "prompt":
-                _COMMON_PRE + "第 6 章与收尾，输出 JSON：\n"
-                '{"validation":"第6章「系统验证与测试」正文（不少于 600 字），仅按以下约束撰写：①只能复述素材 validation 明确给出的『策略』与『测试用例目标值（验收标准）』，目标值原文照抄；②严禁编造素材未给出的任何具体参数或测试场景数字（采样率、并发人数、测试时长、断网恢复秒数、CPU/内存占用等）；③严禁描写『实测/实验得到』的过程或结果，系统尚未部署运行，只能写『设计阶段设定以下验收标准，将在联调/试点阶段按此验证』；④可定性说明测试层级划分与每级验证目的，但不许补造数字。",\n'
-                '  "conclusion":"第7章「结论与展望」正文 3 段：①系统达成的主要目标；②本文工作价值；③可落地改进方向",\n'
-                '  "innovations":"本文的设计亮点/独立见解（3 条，针对真实需求与技术选型，说明设计权衡与取舍）。**亮点必须来自前文已写、素材已给的技术点**，不得新增前文未出现的指标维度、算法或组件（例如素材只给了时域指标，就不许写频域分析）",\n'
-                '  "limitations":"2-3 条本系统的局限（如未覆盖的边界场景、未做性能压测等）"}'},
-        ],
-        "fallback": "system_design",
+    "method_comparison": {
+        "label": "实证研究型",
+        "material": "experiment",
+        "spec_block": "empirical_spec",
+        "requires_experiment": True,
+        "batches": [],  # 写作仍用 generate_paper.llm_write_sections，不走非实验构建器。
+        "fallback": None,
     },
-    # ══════════════════════════════════════════════════════════════════
-    "case_study": {
-        "label": "案例研究型",
+    "theory": {
+        "label": "理论研究型",
         "material": "literature+spec",
-        "spec_block": "case_spec",
-        "spec_label": "案例",
+        "spec_block": "theory_spec",
+        "spec_label": "理论研究",
         "field_alias": {},
-        "cite_block_at": "theory",
+        "cite_block_at": "concepts",
         "related_work_after": None,
-        "extras": [("### 7.0 本文的分析贡献", "innovations"),
-                   ("### 7.1 研究局限", "limitations")],
-        "batches": [
-            {"max_tokens": 4096, "fields": ["abstract", "keywords", "abstract_en", "keywords_en", "intro", "theory"], "prompt":
-                _COMMON_PRE + "案例研究论文的前置与第 1–2 章，输出 JSON：\n"
-                '{"abstract":"250-350字中文摘要（第三人称）：研究问题、案例对象、分析框架、主要发现与启示",\n'
-                '  "keywords":"3-4个中文关键词，用；分隔",\n'
-                '  "abstract_en":"与中文摘要严格一致的英文摘要",\n'
-                '  "keywords_en":"对应的英文关键词，逗号分隔",\n'
-                '  "intro":"绪论正文 3 段：①该现象的现实背景与研究意义；②现有研究对该问题的处理及其不足；③本文的研究问题与案例选择理由",\n'
-                '  "theory":"第2章「理论基础与文献回顾」正文（不少于 800 字）：阐述本文所依据的理论框架/分析视角，并结合入选文献 [编号] 说明该理论在同类案例中的应用与分歧。对文献只能定性转述其方法与结论方向，严禁编造具体数字。"}'},
-            {"max_tokens": 4096, "fields": ["design", "context", "analysis"], "prompt":
-                _COMMON_PRE + "第 3–5 章，输出 JSON：\n"
-                '{"design":"第3章「研究设计与案例选择」正文（不少于 600 字）：研究方法（单案例/多案例）、资料收集方式（访谈/文档/观察等，须与素材一致）、案例选择理由与典型性、资料整理与编码步骤、效度保障",\n'
-                '  "context":"第4章「案例背景与现状」正文（不少于 900 字）：只写素材给出的背景、对象、现象与已提供的数据，不得补造营收、人数、比率、时间点等未给出的数字；素材未给的信息一律不写",\n'
-                '  "analysis":"第5章「案例分析」正文（不少于 1500 字）：按分析框架逐维度剖析现象、机制与因果链条，以素材中的事实为证据，明确区分『素材事实』与『本文推断』"}'},
-            {"max_tokens": 3072, "fields": ["discussion", "conclusion", "innovations", "limitations"], "prompt":
-                _COMMON_PRE + "第 6 章与收尾，输出 JSON：\n"
-                '{"discussion":"第6章「讨论与启示」正文（不少于 800 字）：与文献对话（用 [编号] 引用），说明本案例对既有理论的印证、补充或挑战，并给出可操作的实践启示与适用边界",\n'
-                '  "conclusion":"第7章「结论与展望」正文 3 段：①研究问题的回答；②方法与发现的贡献；③单案例研究的局限与后续方向",\n'
-                '  "innovations":"本文的分析贡献（3 条：新的分析视角、对既有解释的修正、可迁移的实践启示）",\n'
-                '  "limitations":"2-3 条局限（单案例外部效度、资料可得性、研究者主观性等）"}'},
+        "extras": [("### 6.1 独立见解", "innovations"), ("### 6.2 理论局限", "limitations")],
+        "extra_rules": [
+            "理论研究以阐述学科理论、方法或原理为目的，须体现抽象性与普遍性。",
+            "只依据 theory_spec 与真实文献；理论来源须可核对，区分来源观点、给定前提、待论证命题和本文推断。",
+            "命题是有条件的理论论述，不是已获验证的事实；不得宣称实验或实测支持，不得编造数字、公式证明或文献结论。",
+            "推演中明确每步前提与论据；材料不足处说明论证缺口，不用常识臆造缺失材料。",
         ],
-        "fallback": "case_study",
-    },
-    # ══════════════════════════════════════════════════════════════════
-    "technical_report": {
-        "label": "工程实践报告型",
-        "material": "literature+spec",
-        "spec_block": "project_spec",
-        "spec_label": "工程项目",
-        "field_alias": {},
-        "cite_block_at": None,
-        "related_work_after": "requirements",
-        "extras": [("### 7.0 工程要点与经验", "innovations"),
-                   ("### 7.1 不足与后续改进", "limitations")],
         "batches": [
-            {"max_tokens": 4096, "fields": ["abstract", "keywords", "abstract_en", "keywords_en", "intro", "requirements"], "prompt":
-                _COMMON_PRE + "工程实践报告的前置与第 1–2 章，输出 JSON：\n"
-                '{"abstract":"250-350字中文摘要：项目背景、建设目标、采用的方案与主要交付物",\n'
-                '  "keywords":"3-4个中文关键词，用；分隔",\n'
-                '  "abstract_en":"与中文摘要严格一致的英文摘要",\n'
-                '  "keywords_en":"对应的英文关键词，逗号分隔",\n'
-                '  "intro":"第1章「概述」正文（不少于 700 字）：项目来源与业务背景、建设目标与范围、项目要解决的具体业务问题及其实际价值（据素材说清解决了什么，不写空泛口号）、本报告的组织结构",\n'
-                '  "requirements":"第2章「需求与约束」正文（不少于 800 字）：业务需求、功能需求、非功能指标（须与素材一致）、实施约束（时间/成本/环境/合规）"}'},
-            {"max_tokens": 4096, "fields": ["architecture", "implementation"], "prompt":
-                _COMMON_PRE + "第 3–4 章，输出 JSON：\n"
-                '{"architecture":"第3章「方案设计」正文（不少于 900 字）：总体方案、模块划分、接口与数据流、关键技术选型理由",\n'
-                '  "implementation":"第4章「实施过程」正文（不少于 1600 字）：按阶段说明实施步骤、每步的输入输出与里程碑、遇到的实际问题与处理方式。**严禁引入 tech_stack 之外的技术组件**（数据库/缓存/消息队列/Web 服务器/ORM 及其版本号，如 Redis、Nginx、Sqoop、MySQL 5.5 等一律不得出现），不得虚构未在素材中声明的过程细节与量化数据"}'},
-            {"max_tokens": 3072, "fields": ["results", "issues", "conclusion", "innovations", "limitations"], "prompt":
-                _COMMON_PRE + "第 5–7 章，输出 JSON：\n"
-                '{"results":"第5章「结果与验证」正文（不少于 800 字）：只能写素材给出的交付物与验收标准，按条说明如何核验；素材未给实测数据时写『按验收标准核验』，严禁编造实测指标数字",\n'
-                '  "issues":"第6章「问题与改进」正文（不少于 700 字）：实施中暴露的问题、根因分析、已采取的改进与仍待优化之处",\n'
-                '  "conclusion":"第7章「总结与展望」正文（不少于 500 字）：完成情况、工程价值、后续演进方向",\n'
-                '  "innovations":"本项目的工程要点与可复用经验（3 条）。只能总结前文已写、素材已给的内容，不得新增未出现的技术或数字",\n'
-                '  "limitations":"2-3 条不足（覆盖范围、未做的验证、遗留风险）"}'},
+            {"max_tokens": 4096, "fields": ["abstract", "keywords", "abstract_en", "keywords_en", "intro", "concepts"],
+             "prompt": _COMMON_PRE + '理论研究型论文前置和第1–2章，输出 JSON：'
+                       '{"abstract":"约300字，第三人称说明研究问题、理论来源、推演方式和边界，不声称实测结论",'
+                       '"keywords":"中文关键词", "abstract_en":"与中文摘要一致", "keywords_en":"英文关键词",'
+                       '"intro":"绪论（约900字）：研究问题与理论意义；不把命题当作已证事实",'
+                       '"concepts":"概念界定与理论基础（约1100字）：逐项对齐 key_concepts 和 theory_source，引用真实文献"}'},
+            {"max_tokens": 6144, "fields": ["framework", "reasoning"],
+             "prompt": _COMMON_PRE + '第3–4章，输出 JSON：'
+                       '{"framework":"理论框架与核心命题（约1400字）：明确前提、概念关系和 core_propositions 的条件性",'
+                       '"reasoning":"推演与论证（约1700字）：逐步依据 reasoning_path 展开，明确每步前提与结论；说明反例与未被证明的环节，不编造证明或实验。材料不足则明确缺口，不为满足篇幅编造"}'},
+            {"max_tokens": 4096, "fields": ["discussion", "conclusion", "innovations", "limitations"],
+             "prompt": _COMMON_PRE + '第5–6章及收尾，输出 JSON：'
+                       '{"discussion":"讨论与适用边界（约1100字）：依据 scope 讨论抽象性、普遍性、必要条件与不适用情形",'
+                       '"conclusion":"结论（约600字）：概括理论阐述和条件性命题，区分推断与文献观点，不引入实验结果",'
+                       '"innovations":"材料支持的独立理论见解，不宣称已完成未提供的证明",'
+                       '"limitations":"论据、推演与适用范围的局限"}'},
         ],
-        "fallback": "technical_report",
-    },
-    # ══════════════════════════════════════════════════════════════════
-    "research_proposal": {
-        "label": "研究方案设计型（开题）",
-        "material": "literature+spec",
-        "spec_block": "proposal_spec",
-        "spec_label": "研究方案",
-        "field_alias": {},
-        "cite_block_at": "status",
-        "related_work_after": None,
-        "extras": [("### 7.0 方案的创新点", "innovations"),
-                   ("### 7.1 风险与应对", "limitations")],
-        "batches": [
-            {"max_tokens": 4096, "fields": ["abstract", "keywords", "abstract_en", "keywords_en", "intro", "status"], "prompt":
-                _COMMON_PRE + "开题报告的前置与第 1–2 章，输出 JSON：\n"
-                '{"abstract":"250-350字中文摘要：拟研究的问题、研究现状的空白、拟采用的方法、预期贡献",\n'
-                '  "keywords":"3-4个中文关键词，用；分隔",\n'
-                '  "abstract_en":"与中文摘要严格一致的英文摘要",\n'
-                '  "keywords_en":"对应的英文关键词，逗号分隔",\n'
-                '  "intro":"第1章「研究背景与意义」正文 3 段：①现实与学术背景；②问题的紧迫性；③理论意义与应用价值",\n'
-                '  "status":"第2章「国内外研究现状」正文（不少于 900 字）：按主题梳理入选文献 [编号] 的路线与结论方向，指出尚未解决的问题（研究空白）。只能定性转述，严禁编造任何具体性能数字或实验数据。"}'},
-            {"max_tokens": 4096, "fields": ["questions", "content", "route"], "prompt":
-                _COMMON_PRE + "第 3–5 章，输出 JSON：\n"
-                '{"questions":"第3章「研究问题与目标」正文（不少于 600 字）：提出 3-4 个可检验的研究问题（每个问题说明为何值得研究），并给出总体目标与具体目标，明确研究边界",\n'
-                '  "content":"第4章「研究内容与方法」正文（不少于 1000 字）：分点列出研究内容模块，并为每块指明对应方法（须与素材一致），说明数据来源与处理方式。**严禁编造素材未给出的具体参数**：样本量、班级/人数、统计工具（SPSS/R/Python 库）、专家组构成与人数、试点规模、量表条目数等一律不写；确需说明时只能写『拟在试点中确定』",\n'
-                '  "route":"第5章「技术路线与可行性」正文（不少于 700 字）：给出从问题到结论的技术路线（步骤链条）、关键难点与应对，并从理论、数据、条件三方面论证可行性。同样严禁编造素材未给出的工具、样本量与实施细节"}'},
-            {"max_tokens": 3072, "fields": ["plan", "conclusion", "innovations", "limitations"], "prompt":
-                _COMMON_PRE + "第 6–7 章与收尾，输出 JSON：\n"
-                '{"plan":"第6章「进度安排与预期成果」正文（不少于 500 字）：按素材给出的阶段安排说明各阶段任务与产出节点，预期成果（论文/原型/数据集等）不得编造量化指标",\n'
-                '  "conclusion":"第7章「结语」正文 2 段：方案要点回顾与执行承诺式说明",\n'
-                '  "innovations":"本方案的创新点（3 条：问题视角、方法组合、应用场景）",\n'
-                '  "limitations":"2-3 条风险与应对（数据可得性、方法适用性、进度风险）"}'},
-        ],
-        "fallback": "research_proposal",
+        "fallback": "theory",
     },
 }
+
 
 
 # ── 确定性兜底（网关不可用时仍产出结构完整的骨架） ────────────────────
@@ -439,106 +370,31 @@ def _fallback_survey(spec: dict, refs: list, references_block: str) -> dict:
     }
 
 
-def _fallback_system_design(spec: dict, refs: list, references_block: str) -> dict:
+def _fallback_theory(spec: dict, refs: list, references_block: str) -> dict:
+    """只复述用户材料并说明论证缺口；不冒充完成证明的成稿。"""
+    block = spec.get("theory_spec") or {}
+    def text(key):
+        value = block.get(key)
+        return "\n".join(render_block(value)) if isinstance(value, (dict, list)) else str(value or "（未提供）")
     topic = _topic_of(spec)
-    ss = spec.get("system_spec") or spec.get("system_design") or {}
-    tech = "、".join(ss.get("tech_stack", []) or []) or "通用技术栈"
-    layers = "；".join((ss.get("architecture") or {}).get("layers", []) or [])
-    mods = "；".join(f"{m.get('name', '')}（{m.get('responsibility', '')}）"
-                    for m in (ss.get("modules") or []) if isinstance(m, dict))
     return {
-        "abstract": f"本文设计并实现一个{topic}系统，采用{tech}，完成了需求分析、架构设计与核心模块实现。",
-        "keywords": "系统设计；架构；模块实现",
-        "abstract_en": f"This paper designs and implements {topic}.",
-        "keywords_en": "system design, architecture, implementation",
-        "intro": f"针对{topic}的实际需求，本文设计并实现了一套完整方案，以应对现有方案的不足。",
-        "requirements": (("功能需求包括：%s。" % "；".join((ss.get("requirements") or {}).get("functional", []) or []))
-                         if isinstance(ss.get("requirements"), dict) else "") or
-                        "系统需满足既定的功能性需求与非功能性需求，具体以题目与领域规范为准。",
-        "architecture": (f"系统采用分层架构：{layers}。" if layers else
-                         "系统采用分层架构，自底向上划分为数据层、服务层与接口层，各层职责清晰、依赖单向。"),
-        "modules": (f"核心模块划分如下：{mods}。" if mods else
-                    "核心模块按职责划分，分别承担数据采集、业务处理与结果呈现，模块间通过明确定义的接口协作。"),
-        "tech": (f"实现以{tech}为主，重点解决组件集成与数据一致性难点。"),
-        "validation": "系统验证按单元测试、接口测试与系统测试三级展开，验收标准以设计阶段设定的目标值为准。",
-        "conclusion": f"综上，本文完成了{topic}的设计与实现，达到了预期目标。",
-        "innovations": f"本文在{topic}的架构划分与模块职责界定上做出了清晰的工程权衡。",
-        "limitations": "本文未对系统进行大规模性能压测，部分边界场景的处理仍有待补充。",
+        "abstract": f"本文围绕「{topic}」阐述给定理论来源、核心概念及待论证命题，按提供的推演路径说明论证框架与适用边界。当前为材料整理骨架，不声称已完成严格证明或获得实验结论。",
+        "keywords": "理论研究；概念界定；理论推演；适用边界",
+        "abstract_en": f"This material outline discusses the supplied theoretical sources, concepts, propositions, reasoning path and scope for {topic}. It does not report completed proofs or experimental findings.",
+        "keywords_en": "theoretical research, concepts, reasoning, scope",
+        "intro": f"本文以「{topic}」为研究问题，以阐述理论、方法与原理为目的。下文区分来源观点、给定前提和待论证命题，不将材料陈述等同于已获验证的事实。",
+        "concepts": "理论来源：" + text("theory_source") + "\n核心概念：\n" + text("key_concepts"),
+        "framework": "核心命题（作为待论证论述）：\n" + text("core_propositions") + "\n命题仅在声明的前提和范围内讨论，不自动构成普遍成立的结论。",
+        "reasoning": "用户提供的推演路径：\n" + text("reasoning_path") + "\n此处只整理推演安排；每步前提的成立与推导有效性仍须核对，不虚构证明过程或实测支持。",
+        "discussion": "适用范围与边界：" + text("scope") + "\n抽象性与普遍性必须由明确前提支持，不能以特例替代普遍论证。",
+        "conclusion": "本文整理了给定概念、理论来源和条件性命题，明确了推演路径与边界。当前骨架不宣称完成理论证明，不包含实验结论。",
+        "innovations": "独立见解需在来源可核对、论证充分后形成，当前不虚构理论创新。",
+        "limitations": "当前仅整理用户材料，尚缺完整论证与反例核对，不应作为已完成研究直接交付。",
     }
 
 
-def _fallback_case_study(spec: dict, refs: list, references_block: str) -> dict:
-    topic = _topic_of(spec)
-    cs = spec.get("case_spec") or {}
-    subject = cs.get("subject") or cs.get("case") or "所选案例"
-    framework = cs.get("framework") or "既有理论框架"
-    return {
-        "abstract": f"本文以「{subject}」为案例，运用{framework}对其展开分析，提炼可迁移的实践启示。",
-        "keywords": "案例研究；机制分析；实践启示",
-        "abstract_en": f"This paper conducts a case study on {subject}.",
-        "keywords_en": "case study, mechanism, implications",
-        "intro": f"「{topic}」在现实中呈现出值得解释的现象，既有研究对此仍有讨论空间，本文据此选择{subject}作为分析对象。",
-        "theory": f"本文以{framework}作为分析视角，该框架在同类案例研究中被广泛采用，但对具体机制的解释仍存在分歧。",
-        "design": f"本文采用单案例研究设计，围绕{subject}收集公开资料与文档材料，按框架维度进行归类与对照分析。",
-        "context": (cs.get("background") or f"本案例的基本情况依据 task_spec.json 中 case_spec 的描述，尚未补充更细的现场资料。"),
-        "analysis": "按分析框架逐维度考察案例事实，梳理现象背后的机制与条件，并区分素材事实与本文推断。",
-        "discussion": f"本案例对{framework}构成了局部印证，同时在边界条件上提出了需要修正之处，对同类实践具有参考价值。",
-        "conclusion": "本文回答了既定的研究问题，说明了单案例研究的贡献与外部效度限制。",
-        "innovations": "本文提供了该现象的一个结构化解释路径，并给出了可迁移的判断依据。",
-        "limitations": "单案例研究的外部效度有限，资料可得性亦限制了机制刻画的细度。",
-    }
+_FALLBACKS = {"survey": _fallback_survey, "theory": _fallback_theory}
 
-
-def _fallback_technical_report(spec: dict, refs: list, references_block: str) -> dict:
-    topic = _topic_of(spec)
-    ps = spec.get("project_spec") or {}
-    tech = "、".join(ps.get("tech_stack", []) or []) or "既定技术方案"
-    return {
-        "abstract": f"本报告记录「{topic}」的建设过程，包括需求分析、方案设计、实施步骤与验收情况。",
-        "keywords": "工程实践；方案设计；实施；验收",
-        "abstract_en": f"This report documents the engineering practice of {topic}.",
-        "keywords_en": "engineering practice, solution design, implementation",
-        "intro": f"本报告围绕「{topic}」的工程实践展开，说明项目来源、建设目标与实施范围。",
-        "requirements": "项目需求分为业务需求与功能需求两类，并受时间、成本与环境条件约束，具体以任务书为准。",
-        "architecture": f"方案以{tech}为主线，划分若干功能模块并通过明确定义的接口协作。",
-        "implementation": "实施按阶段推进：环境准备、模块开发、集成联调、验收交付，各阶段均设里程碑与交付物。",
-        "results": "交付物按验收标准逐条核验，核验结论以任务书约定的验收口径为准。",
-        "issues": "实施过程中暴露的接口不一致与集成问题已通过统一约定与回归验证处理，仍有部分场景待优化。",
-        "conclusion": f"本项目完成了{topic}的阶段性建设目标，形成了可复用的工程经验。",
-        "innovations": "方案在模块边界划分与集成方式上做出了适配实际条件的取舍。",
-        "limitations": "覆盖范围有限，未开展大规模压力测试，遗留风险需在后续迭代中跟踪。",
-    }
-
-
-def _fallback_research_proposal(spec: dict, refs: list, references_block: str) -> dict:
-    topic = _topic_of(spec)
-    n = len(refs)
-    pr = spec.get("proposal_spec") or {}
-    methods = "；".join(pr.get("methods", []) or []) or "文献研究、对比分析与实验验证"
-    return {
-        "abstract": f"本方案拟围绕「{topic}」展开研究，梳理 {n} 篇相关文献，明确研究问题、方法与预期成果。",
-        "keywords": "研究方案；研究问题；技术路线",
-        "abstract_en": f"This proposal outlines a research plan on {topic}.",
-        "keywords_en": "research proposal, research questions, technical route",
-        "intro": f"「{topic}」具有明确的现实需求与学术价值，本方案拟系统推进该问题的研究。",
-        "status": f"已有 {n} 篇相关工作从不同路线切入该问题，但对关键机制的结论尚不一致，构成本文的研究空白。",
-        "questions": "本方案提出若干可检验的研究问题，并据此设定总体目标与分项目标。",
-        "content": f"研究内容按模块划分，分别对应{methods}等方法。",
-        "route": "技术路线自问题界定出发，经数据获取、方法实现、结果分析到结论提炼，各环节均设校验点。",
-        "plan": "研究按阶段推进，各阶段设定明确任务与产出节点，预期形成论文与可复现的实验材料。",
-        "conclusion": "本方案问题清晰、路线可行、成果可期，具备按期完成的条件。",
-        "innovations": "本方案在问题界定与方法组合上具有针对性，可与既有工作形成互补。",
-        "limitations": "风险主要来自数据可得性与方法适用性，已设定备选方案予以应对。",
-    }
-
-
-_FALLBACKS = {
-    "survey": _fallback_survey,
-    "system_design": _fallback_system_design,
-    "case_study": _fallback_case_study,
-    "technical_report": _fallback_technical_report,
-    "research_proposal": _fallback_research_proposal,
-}
 
 
 def fallback_for(paper_type: str, spec: dict, refs: list,
@@ -551,7 +407,7 @@ def fallback_for(paper_type: str, spec: dict, refs: list,
 
 # ── 对外查询接口 ──────────────────────────────────────────────────────
 def is_pluggable(paper_type: str) -> bool:
-    return paper_type in TYPE_SPECS
+    return paper_type in TYPE_SPECS and TYPE_SPECS[paper_type]["material"] != "experiment"
 
 
 def batches_for(paper_type: str) -> list[dict]:
@@ -587,6 +443,10 @@ def _selftest() -> None:  # pragma: no cover - 人工自检用
     from paper.thesis_template import PAPER_TYPES, chapters_for
     for pt in PAPER_TYPES:
         if PAPER_TYPES[pt]["requires_experiment"]:
+            assert pt == "method_comparison" and TYPE_SPECS[pt]["material"] == "experiment"
+            assert not is_pluggable(pt)
+            assert empirical_fact_block({}) == ""
+            print(f"  OK {pt:18s} chapters={len(chapters_for(pt))} existing experiment path retained")
             continue
         chs = chapters_for(pt)
         keys = {c["key"] for c in chs}
