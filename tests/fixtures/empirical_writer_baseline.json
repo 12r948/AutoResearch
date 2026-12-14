@@ -1,5 +1,5 @@
 {
-  "description": "改造前原写作器生成的完整 Markdown 与写作事实包 SHA256；仅使用合成测试输入，不是实跑实验或真实研究证据。禁用 LLM、Word 导出与历史反馈。",
+  "description": "改造前原写作器生成的完整 Markdown 与写作事实包 SHA256；仅使用合成测试输入，不是实跑实验或真实研究证据。禁用 LLM、Word 导出与历史反馈。 （基线已随封面改版更新：占位符改为等宽下划线） （事实包哈希已随「方法间差值」与「禁止位次描述」两条事实行更新） （基线再次更新：式(2)改为经验风险最小化 arg min 且分母用训练样本数，式(3)主指标按「越大越好」取 arg max；两者不再共用一个 arg。） （事实包哈希随「树族-线性族提升区间」与列类型、报告协议三条事实更新）",
   "files": {
     "task_spec.json": {
       "paper_type": "method_comparison",
@@ -122,6 +122,6 @@
     "RandomForestClassifier",
     0.94
   ],
-  "fact_pack_sha256": "c10b046eaafd65e0b73e4ceaacb12aabfe1d0cf4948b10efcdfeb79e3d066b9b",
-  "paper_sha256": "955574bf6ffb88aa824944d43eb1f9cb5b8546133e8255988c4efb3ed9cc347c"
+  "fact_pack_sha256": "8633bfc44b5d108cd924ae4176bfe2c93e9add2c7723514d6cfeea90bb95af61",
+  "paper_sha256": "75cc48bd8bcaed36bec57467befc0dafc01547b37576593f6d27a15a941123c6"
 }

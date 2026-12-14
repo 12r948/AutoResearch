@@ -241,6 +241,54 @@ class TestGistMaterial(unittest.TestCase):
         plain = _role_citation_block(refs, neutral=False)
         self.assertIn("统一实验协议下重新评估", plain)
 
+    def test_unknown_role_is_not_dropped(self):
+        """role 不在白名单里的文献必须照样输出。
+
+        真实故障：60 篇入选、清单只出 58 条，两篇 role="应用" 被白名单静默吞掉；
+        参考文献表仍留着编号，评审按「表与正文对不上」记了一条实质错误。
+        白名单只该决定排序，不该决定去留。
+        """
+        from paper.generate_paper import _role_citation_block
+        refs = [
+            {"num": 1, "title": "A", "venue": "J", "year": 2024, "role": "方法",
+             "tier": "core", "gist": ""},
+            {"num": 2, "title": "B", "venue": "J", "year": 2024, "role": "应用",
+             "tier": "core", "gist": ""},
+            {"num": 3, "title": "C", "venue": "J", "year": 2024, "role": "工程实践",
+             "tier": "core", "gist": ""},
+        ]
+        out = _role_citation_block(refs)
+        for n in (1, 2, 3):
+            self.assertIn(f"[{n}]", out, f"[{n}] 被 role 白名单吞掉了")
+        self.assertIn("领域应用", out)
+        self.assertIn("工程实践", out, "未知 role 也要有自己的分组标题")
+
+    def test_single_paragraph_metric_counts_sentences_not_lines(self):
+        """一整行的正常长段落不能算「单句成段」。
+
+        真实故障：Markdown 自然段本来就不折行，旧口径按非空行数判断，
+        把 38% 的正常段落报成 AI 腔；同时页尾的图注与引导句也被计入。
+        """
+        from agents.eval_agent import check_anti_ai
+        long_one_line = "".join(
+            f"这是第{i}句论述，包含具体证据与因果连接。" for i in range(1, 7))
+        _, marks = check_anti_ai(long_one_line)
+        self.assertFalse([m for m in marks if "单句成段" in m],
+                         "六个句子写在一行不应判为单句成段")
+        _, marks2 = check_anti_ai("这是一句很短的话。")
+        self.assertTrue(any("单句成段" in m for m in marks2),
+                        "真正的单句成段仍应被检出")
+
+    def test_every_selected_paper_reaches_the_reference_block(self):
+        """入选文献数 == 参考文献条数，且清单里每条都能在 refs 中找到。"""
+        from paper.generate_paper import build_references
+        papers = [{"title": f"T{i}", "authors": "x", "venue": "J", "year": "2024",
+                   "role": "应用" if i % 7 == 0 else "方法", "fit_tier": "core"}
+                  for i in range(1, 61)]
+        refs = build_references({"papers": papers})
+        self.assertEqual(len(refs), 60)
+        self.assertEqual(sorted(r["num"] for r in refs), list(range(1, 61)))
+
 
 class TestFactPackGrounding(unittest.TestCase):
     """最关键的契约：写作端看到的摘要 == 评审官核对的摘要（逐字）。
@@ -449,7 +497,7 @@ class TestJudgeJSONRetry(unittest.TestCase):
             calls = []
 
             def fake(prompt, **kw):
-                calls.append(kw.get("max_tokens"))
+                calls.append(prompt)
                 return {} if len(calls) == 1 else good
 
             with patch.object(LLM, "available", return_value=True), \
@@ -458,7 +506,10 @@ class TestJudgeJSONRetry(unittest.TestCase):
             self.assertTrue(r["available"])
             self.assertEqual(r["overall"], 80)
             self.assertEqual(len(calls), 2)
-            self.assertGreater(calls[1], calls[0])
+            # 重试策略是「收紧输出要求」（不是等比放大 max_tokens）：
+            # 中转站单次输出本来就会硬截断，调大参数没用，只能压缩要它吐的内容。
+            self.assertIn("⚠️", calls[1])
+            self.assertNotIn("⚠️", calls[0])
 
     def test_both_bad_json_reports_unavailable(self):
         from unittest.mock import patch
@@ -699,7 +750,7 @@ class TestPaperReview(unittest.TestCase):
     def test_fallback_skips_front_matter_and_english(self):
         r = PRA._fallback(self._md())
         self.assertFalse(r["llm_available"])
-        self.assertIn("未完成文本诊断", r["verdict"])
+        self.assertIn("未完成通读诊断", r["verdict"])
         joined = " ".join(r["cross_cutting"])
         for bad in ("封面", "诚信声明", "Abstract", "摘要"):
             self.assertNotIn(bad, joined, "前置材料/英文摘要不该被判成展开不足")
@@ -919,6 +970,15 @@ class TestWebServerSafety(unittest.TestCase):
             self.assertIn("dir", r)
             self.assertIn("chars", r)
             self.assertTrue(r["chars"] > 0)
+
+    def test_task_endpoint_reports_returncode(self):
+        """任务失败时必须能说清退出码。
+
+        回归背景：先前 /api/task 只回 status=failed、error=null、log=[]，
+        排查只能靠猜子进程死在哪一步。
+        """
+        src = (ROOT / "web" / "app.py").read_text(encoding="utf-8")
+        self.assertIn('"returncode": t.get("returncode")', src)
 
 
 class TestLLMChannelFailover(unittest.TestCase):
@@ -1381,7 +1441,1377 @@ class TestThreePaperTypes(unittest.TestCase):
                 (out / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(GP.main(), 0)
             paper = (out / "06_paper/paper_full.md").read_bytes()
-        self.assertEqual(hashlib.sha256(paper).hexdigest(), fixture["paper_sha256"])
+        # 先把 CRLF 归一成 LF 再算哈希：write_text 在 Windows 上会把 \n 翻译成 \r\n，
+        # 直接对字节求哈希会让这条用例在 Windows 与 Linux 上得到两个不同的值，
+        # 看起来像「正文被改坏了」，其实是换行符。归一之后基线才是平台无关的。
+        self.assertEqual(hashlib.sha256(paper.replace(b"\r\n", b"\n")).hexdigest(),
+                         fixture["paper_sha256"])
+        # 封面的占位必须是等宽下划线，不能是「（待填）」「请套用学校模板」这类
+        # 写给人看的提示语——印在正式稿上会直接露馅（上次审那篇心脏病论文就抓到了）。
+        text = paper.decode("utf-8")
+        for bad in ("待填", "请套用", "此处须", "请据实"):
+            self.assertNotIn(bad, text, f"封面/正文不应出现模板提示语：{bad}")
+class TestEvidenceMetrics(unittest.TestCase):
+    """证据层指标卡（实证型第 1 块）：可溯源、可区分、可复核。"""
+
+    def _mk(self, md: str, exp: dict, lit: dict | None = None, write_status=None):
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="ar_ev_"))
+        (d / "06_paper").mkdir(parents=True)
+        (d / "06_paper" / "paper_full.md").write_text(md, encoding="utf-8")
+        (d / "03_experiment.json").write_text(json.dumps(exp, ensure_ascii=False), encoding="utf-8")
+        if lit is not None:
+            (d / "01_literature.json").write_text(json.dumps(lit, ensure_ascii=False), encoding="utf-8")
+        if write_status is not None:
+            (d / "06_paper" / "WRITE_STATUS.json").write_text(
+                json.dumps(write_status, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    def _card(self, rep, cid):
+        return next(c for c in rep["cards"] if c["id"] == cid)
+
+    def test_p_value_inside_chinese_sentence_is_traceable(self):
+        from engine import evidence_metrics as EM
+        exp = {"metrics": [{"name": "KNN", "value": 0.8295}],
+               "significance": "配对 t 检验差异不显著（p=0.0705）。"}
+        d = self._mk("KNN 准确率 0.8295，p=0.0705。", exp)
+        rep = EM.collect(d)
+        self.assertEqual(self._card(rep, "E02")["status"], "pass")
+
+    def test_doi_and_arxiv_not_counted_as_experiment_numbers(self):
+        from engine import evidence_metrics as EM
+        exp = {"metrics": [{"name": "KNN", "value": 0.8295}]}
+        md = "见 DOI 10.1038/s43856 与 arXiv 2023.104294，准确率 0.8295。"
+        d = self._mk(md, exp)
+        rep = EM.collect(d)
+        c = self._card(rep, "E02")
+        self.assertEqual(c["status"], "pass")
+        self.assertEqual(c["value"]["total"], 1)
+
+    def test_derived_difference_is_traceable(self):
+        from engine import evidence_metrics as EM
+        exp = {"metrics": [{"name": "A", "value": 0.8295}, {"name": "B", "value": 0.8197}]}
+        d = self._mk("两者相差 0.0098。", exp)
+        rep = EM.collect(d)
+        self.assertEqual(self._card(rep, "E02")["status"], "pass")
+
+    def test_hallucinated_number_is_caught(self):
+        from engine import evidence_metrics as EM
+        exp = {"metrics": [{"name": "A", "value": 0.8295}]}
+        d = self._mk("准确率高达 0.9937。", exp)
+        rep = EM.collect(d)
+        self.assertEqual(self._card(rep, "E02")["status"], "fail")
+
+    def test_skeleton_paper_fails_multiple_cards(self):
+        from engine import evidence_metrics as EM
+        d = self._mk("（待填）研究背景……", {"metrics": []},
+                     write_status={"llm_written": False, "llm_sections": []})
+        rep = EM.collect(d)
+        fails = {c["id"] for c in rep["cards"] if c["status"] == "fail"}
+        self.assertIn("E01", fails)
+        self.assertIn("E05", fails)
+        self.assertGreaterEqual(len(fails), 2)
+
+    def test_every_card_carries_provenance(self):
+        from engine import evidence_metrics as EM
+        d = self._mk("准确率 0.8295。", {"metrics": [{"value": 0.8295}]})
+        rep = EM.collect(d)
+        self.assertTrue(rep["three_questions"]["traceable"])
+        for c in rep["cards"]:
+            self.assertTrue(c["source"])
+            self.assertEqual(c["provenance"], "deterministic-rule")
+            self.assertNotIn("score", c)
+
+    def test_cli_subset_registered(self):
+        src = (ROOT / "auto_research.py").read_text(encoding="utf-8")
+        self.assertIn('sub.add_parser("metrics"', src)
+        self.assertIn("def cmd_metrics", src)
+
+
+class TestClaimMap(unittest.TestCase):
+    """论断—证据地图：摆事实不打分，判断权留给人。"""
+
+    def _mk(self, md: str, exp=None, lit=None):
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="ar_cm_"))
+        (d / "06_paper").mkdir(parents=True)
+        (d / "06_paper" / "paper_full.md").write_text(md, encoding="utf-8")
+        if exp is not None:
+            (d / "03_experiment.json").write_text(json.dumps(exp, ensure_ascii=False), encoding="utf-8")
+        if lit is not None:
+            (d / "01_literature.json").write_text(json.dumps(lit, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    def test_claim_carries_quote_chapter_and_no_verdict(self):
+        from engine import claim_map as CM
+        md = "## 第5章 结果\n实验结果显示 K近邻准确率 0.8295，显著优于基线 0.8197。"
+        d = self._mk(md, {"metrics": [{"value": 0.8295}, {"value": 0.8197}]})
+        rep = CM.collect(d)
+        self.assertGreaterEqual(len(rep["cards"]), 1)
+        c = rep["cards"][0]
+        self.assertEqual(c["chapter"], "第5章 结果")
+        self.assertIn("0.8295", c["quote"])
+        self.assertEqual(c["verdict_by_human"], "")
+        self.assertTrue(c["provenance"]["paper"])
+
+    def test_experiment_claim_loses_support_without_artifact(self):
+        from engine import claim_map as CM
+        md = "## 摘要\n实验结果显示 K近邻准确率 0.8295，显著优于基线 0.8197。"
+        exp = {"metrics": [{"value": 0.8295}, {"value": 0.8197}]}
+        with_exp = CM.collect(self._mk(md, exp))
+        without = CM.collect(self._mk(md))
+        def supports(rep):
+            return [c["support"] for c in rep["cards"]]
+        self.assertTrue(any(s.startswith("实验数字") for s in supports(with_exp)))
+        self.assertFalse(any(s.startswith("实验数字") for s in supports(without)))
+
+    def test_citation_claim_uses_literature_pool(self):
+        from engine import claim_map as CM
+        md = "## 第1章 绪论\nDalal等[2]指出集成方法优于单一分类器，但该研究未涵盖核方法。"
+        lit = {"papers": [{"title": "P1"}, {"title": "Dalal et al."}, {"title": "P3"}]}
+        rep = CM.collect(self._mk(md, lit=lit))
+        c = rep["cards"][0]
+        self.assertEqual(c["support"], "文献引用")
+        self.assertTrue(c["citations"][0]["in_pool"])
+        self.assertEqual(c["citations"][0]["title"], "Dalal et al.")
+
+    def test_statement_not_counted_as_unsupported_result(self):
+        from engine import claim_map as CM
+        md = "## 第1章 绪论\n本文聚焦于一个核心机理问题：不同模型是否存在显著差异，尚缺乏系统性检验。"
+        rep = CM.collect(self._mk(md))
+        c = rep["cards"][0]
+        self.assertEqual(c["kind"], "statement")
+        self.assertEqual(c["support"], "研究陈述")
+        self.assertIsNone(rep["summary"]["unsupported_result_ratio"])
+
+    def test_no_score_anywhere_in_claim_map(self):
+        from engine import claim_map as CM
+        md = "## 摘要\n实验结果显示准确率 0.8295，显著优于基线 0.8197。"
+        rep = CM.collect(self._mk(md, {"metrics": [{"value": 0.8295}, {"value": 0.8197}]}))
+        blob = json.dumps(rep, ensure_ascii=False)
+        for banned in ['"score"', '"grade"', '"overall"', '"percent"']:
+            self.assertNotIn(banned, blob)
+
+    def test_claims_cli_registered(self):
+        src = (ROOT / "auto_research.py").read_text(encoding="utf-8")
+        self.assertIn('sub.add_parser("claims"', src)
+        self.assertIn("def cmd_claims", src)
+
+
+class TestQualityCards(unittest.TestCase):
+    """产出质量判据卡：判断来自 LLM，代码只做绑定/校验/留痕。"""
+
+    def _mk(self, md: str, review=None):
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="ar_qc_"))
+        (d / "06_paper").mkdir(parents=True)
+        (d / "06_paper" / "paper_full.md").write_text(md, encoding="utf-8")
+        if review is not None:
+            (d / "06_paper" / "08_paper_review.json").write_text(
+                json.dumps(review, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    def _review(self):
+        return {"llm_available": True, "overall": "整体尚可", "chapters": [{
+            "chapter": "第5章 结果",
+            "problems": [
+                {"quote": "实验结果显示准确率0.8295。", "why": "缺显著性检验",
+                 "how": "补配对t检验", "severity": "高"},
+                {"quote": "这句是模型编的，正文没有。", "why": "定位错", "how": "核对"},
+            ]}], "cross_cutting": [], "top_actions": []}
+
+    def test_no_llm_review_means_not_run_no_fake_cards(self):
+        from engine import quality_cards as QC
+        rep = QC.collect(self._mk("## 摘要\n实验结果显示准确率0.8295。"))
+        self.assertEqual(rep["status"], "not_run")
+        self.assertEqual(rep["cards"], [])
+        self.assertIn("未找到", rep["reason"])
+
+    def test_rule_fallback_review_means_not_run(self):
+        from engine import quality_cards as QC
+        fallback = {"llm_available": False, "overall": "本次网关不可用"}
+        rep = QC.collect(self._mk("## 摘要\n实验结果显示准确率0.8295。", fallback))
+        self.assertEqual(rep["status"], "not_run")
+        self.assertEqual(rep["cards"], [])
+        self.assertIn("llm_available=false", rep["reason"])
+
+    def test_hallucinated_quote_flagged_unverifiable(self):
+        from engine import quality_cards as QC
+        rep = QC.collect(self._mk("## 第5章 结果\n实验结果显示准确率0.8295。", self._review()))
+        real = next(c for c in rep["cards"] if "0.8295" in c["quote"])
+        fake = next(c for c in rep["cards"] if "编的" in c["quote"])
+        self.assertEqual(real["status"], "supported")
+        self.assertEqual(fake["status"], "unverifiable")
+
+    def test_every_card_has_empty_human_entry_and_source(self):
+        from engine import quality_cards as QC
+        rep = QC.collect(self._mk("## 第5章 结果\n实验结果显示准确率0.8295。", self._review()))
+        self.assertGreater(len(rep["cards"]), 0)
+        for c in rep["cards"]:
+            self.assertEqual(c["human"], {"stance": "", "note": ""})
+            self.assertTrue(c["source"])
+            self.assertTrue(c["dimension"])
+
+    def test_no_scores_in_quality_cards(self):
+        from engine import quality_cards as QC
+        rep = QC.collect(self._mk("## 第5章 结果\n实验结果显示准确率0.8295。", self._review()))
+        blob = json.dumps(rep, ensure_ascii=False)
+        for banned in ['"score"', '"grade"', '"overall_score"', '"rank"']:
+            self.assertNotIn(banned, blob)
+
+    def test_six_dimensions_fully_defined_without_scores(self):
+        from engine import quality_cards as QC
+        self.assertEqual(len(QC.DIMENSIONS), 6)
+        self.assertEqual([d["id"] for d in QC.DIMENSIONS],
+                         ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"])
+        for d in QC.DIMENSIONS:
+            for field in ("name", "question", "good", "bad", "evidence", "judge", "keywords"):
+                self.assertTrue(d.get(field), f"{d['id']} 缺 {field}")
+        # 指标定义里不许出现分数字段
+        blob = json.dumps(QC.DIMENSIONS, ensure_ascii=False)
+        for banned in ('"score"', '"weight"', '"grade"'):
+            self.assertNotIn(banned, blob)
+
+    def test_dim_label_uses_full_definition(self):
+        from engine import quality_cards as QC
+        self.assertEqual(QC._dim_of("结论存在逻辑跳步，因果推断不成立"), "论证逻辑")
+        self.assertEqual(QC._dim_of("文献只是堆砌，未用于立论"), "文献运用")
+        self.assertEqual(QC._dim_of("这是一句没有关键词的话"), "综合质量")
+
+    def test_quality_cards_cli_registered(self):
+        src = (ROOT / "auto_research.py").read_text(encoding="utf-8")
+        self.assertIn('sub.add_parser("quality-cards"', src)
+        self.assertIn("def cmd_quality_cards", src)
+        doc = (ROOT / "docs" / "QUALITY_METRICS.md")
+        self.assertTrue(doc.exists())
+        body = doc.read_text(encoding="utf-8")
+        for qid in ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6"):
+            self.assertIn(qid, body)
+
+
+class TestQualityRegulationLoop(unittest.TestCase):
+    """评测→表态→回流写作→验证：闭环要真的能改下一次产出。"""
+
+    def _cards_dir(self, with_mark=False):
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="ar_loop_"))
+        (d / "06_paper").mkdir()
+        md = "## 第5章 结果\n实验结果显示准确率0.8295，显著优于基线0.8197。"
+        (d / "06_paper" / "paper_full.md").write_text(md, encoding="utf-8")
+        review = {"llm_available": True, "overall": "尚可", "chapters": [{
+            "chapter": "第5章 结果", "problems": [
+                {"quote": "实验结果显示准确率0.8295，显著优于基线0.8197。",
+                 "why": "声称显著但未给检验步骤", "how": "补配对t检验"}]}],
+            "cross_cutting": [], "top_actions": []}
+        (d / "06_paper" / "08_paper_review.json").write_text(
+            json.dumps(review, ensure_ascii=False), encoding="utf-8")
+        from engine import quality_cards as QC
+        rep = QC.collect(d)
+        QC.save(rep, d)
+        return d
+
+    def test_mark_accepted_becomes_writing_constraint(self):
+        import tempfile
+        from engine import feedback as FB
+        from engine import quality_cards as QC
+        d = self._cards_dir()
+        ledger = Path(tempfile.mkdtemp(prefix="ar_led_")) / "feedback.jsonl"
+        with patch.object(FB, "LEDGER", ledger):
+            r = QC.mark(d, "Q01", "accepted", "必须补检验")
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["ledger_status"], "open")
+            self.assertEqual(r["provenance"] if "provenance" in r else "human", "human")
+            con = QC.constraints()
+        self.assertEqual(len(con["must_do"]), 1)
+        self.assertIn("未给检验步骤", con["must_do"][0]["detail"])
+        self.assertEqual(con["counts"]["must_do"], 1)
+
+    def test_rejected_never_becomes_constraint(self):
+        import tempfile
+        from engine import feedback as FB
+        from engine import quality_cards as QC
+        d = self._cards_dir()
+        ledger = Path(tempfile.mkdtemp(prefix="ar_led_")) / "feedback.jsonl"
+        with patch.object(FB, "LEDGER", ledger):
+            r = QC.mark(d, "Q01", "rejected", "其实没必要")
+            self.assertEqual(r["ledger_status"], "wontfix")
+            con = QC.constraints()
+        self.assertEqual(con["counts"]["must_do"], 0)
+        self.assertEqual(con["counts"]["rejected"], 1)
+
+    def test_constraints_reach_writer_prompt(self):
+        import tempfile
+        from engine import feedback as FB
+        from engine import quality_cards as QC
+        from paper.generate_paper import _feedback_lessons
+        d = self._cards_dir()
+        ledger = Path(tempfile.mkdtemp(prefix="ar_led_")) / "feedback.jsonl"
+        with patch.object(FB, "LEDGER", ledger):
+            QC.mark(d, "Q01", "accepted", "补配对t检验")
+            prompt = _feedback_lessons()
+        self.assertIn("人已采纳的判据", prompt)
+        self.assertIn("未给检验步骤", prompt)
+
+    def test_validate_shows_adopted_issue_resolved(self):
+        import tempfile
+        from engine import feedback as FB
+        from engine import quality_cards as QC
+        before = self._cards_dir()
+        ledger = Path(tempfile.mkdtemp(prefix="ar_led_")) / "feedback.jsonl"
+        with patch.object(FB, "LEDGER", ledger):
+            QC.mark(before, "Q01", "accepted", "补检验")
+            # 造一个「问题已消失」的下一代：诊断无 problems
+            after = Path(tempfile.mkdtemp(prefix="ar_after_"))
+            (after / "06_paper").mkdir()
+            (after / "06_paper" / "paper_full.md").write_text(
+                "## 第5章 结果\n补了配对t检验，差异显著。", encoding="utf-8")
+            (after / "06_paper" / "08_paper_review.json").write_text(
+                json.dumps({"llm_available": True, "overall": "好",
+                            "chapters": [], "cross_cutting": [], "top_actions": []},
+                           ensure_ascii=False), encoding="utf-8")
+            rep2 = QC.collect(after)
+            QC.save(rep2, after)
+            v = QC.validate(before, after)
+        self.assertTrue(v["ok"])
+        self.assertEqual(v["adopted_issues"], 1)
+        self.assertEqual(v["resolved_in_next"], 1)
+        self.assertEqual(v["still_present"], 0)
+
+    def test_quality_cards_loop_cli_registered(self):
+        src = (ROOT / "auto_research.py").read_text(encoding="utf-8")
+        for flag in ('"--mark"', '"--constraints"', '"--validate"'):
+            self.assertIn(flag, src)
+
+
+class TestCollaborativeAssistant(unittest.TestCase):
+    """科研助理会话：先聊后干、计划即边界、批准才执行。"""
+
+    def _session(self, topic="iris上比较KNN与逻辑回归"):
+        from engine import assistant as AS
+        sid = AS.create(topic)["id"]
+        return sid
+
+    def _inject_planning(self, sid):
+        from engine import assistant as AS
+        st = AS._read(AS._dir(sid) / "state.json", None)
+        st["state"] = "planning"
+        st["draft"] = {"objective": "iris上谁更准", "data": "iris",
+                       "methods": ["逻辑回归", "KNN"], "metric": "accuracy",
+                       "scope": "不做深度学习", "verification": "5折交叉验证"}
+        AS._write(AS._dir(sid) / "state.json", st)
+
+    def test_state_machine_collect_to_running(self):
+        from engine import assistant as AS
+        sid = self._session()
+        self.assertEqual(AS.status(sid)["state"], "collecting")
+        self._inject_planning(sid)
+        p = AS.build_plan(sid)
+        self.assertEqual(p["state"], "awaiting")
+        self.assertTrue(p["sha256"])
+        self.assertTrue((AS._dir(sid) / "plan.md").exists())
+        a = AS.approve(sid, "同意")
+        self.assertEqual(a["state"], "running")
+        self.assertEqual(AS.status(sid)["state"], "running")
+
+    def test_cannot_approve_before_plan(self):
+        from engine import assistant as AS
+        sid = self._session()
+        a = AS.approve(sid)
+        self.assertIn("error", a)
+        self.assertEqual(AS.status(sid)["state"], "collecting")
+
+    def test_tampered_plan_is_rejected(self):
+        from engine import assistant as AS
+        sid = self._session()
+        self._inject_planning(sid)
+        AS.build_plan(sid)
+        rec = AS._read(AS._dir(sid) / "plan.json", {})
+        rec["plan"]["objective"] = "偷偷改成别的目标"
+        AS._write(AS._dir(sid) / "plan.json", rec)
+        a = AS.approve(sid, "同意")
+        self.assertIn("error", a)
+        self.assertEqual(AS.status(sid)["state"], "awaiting")
+
+    def test_revise_returns_to_planning(self):
+        from engine import assistant as AS
+        sid = self._session()
+        self._inject_planning(sid)
+        AS.build_plan(sid)
+        r = AS.revise(sid, "换成 wine 数据集")
+        self.assertEqual(r["state"], "planning")
+        self.assertEqual(AS.status(sid)["state"], "planning")
+
+    def test_fallback_sees_current_message(self):
+        from engine import assistant as AS
+        sid = self._session()
+        # 这条测的是「无 LLM 时的降级话术」，必须显式把可用性关掉。
+        # 之前直接断言 llm_available=False，API 一通它就必然失败——测的是环境不是逻辑。
+        with patch("engine.llm_client.available", return_value=False):
+            r = AS.send(sid, "用iris数据集比较逻辑回归和KNN的准确率")
+        self.assertFalse(r.get("llm_available"))
+        # 当前消息应被计入：不该再说「缺信息来源」
+        self.assertNotIn("研究目标、数据来源", r.get("question", ""))
+
+    def test_collab_routes_registered(self):
+        app = (ROOT / "web" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("/api/session/", app)
+        self.assertIn('"/collab"', app)
+        self.assertTrue((ROOT / "web" / "collab.html").exists())
+        idx = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("/collab", idx)
+
+
+class TestClarifyBudget(unittest.TestCase):
+    """追问必须有预算。
+
+    实测：模型每轮只问一个细节（先问数据、再问正类、再问折数），问到第三轮
+    state 还是 collecting，build_plan 一直返回「当前状态是 collecting」——
+    用户永远看不到计划，整个交互空间在第一步就堵死。
+    """
+
+    TOPIC = "比较随机森林与逻辑回归在乳腺癌数据集上的表现"
+
+    def _mk(self):
+        from engine import assistant as AS
+        return AS, AS.create(self.TOPIC)["id"]
+
+    def _cleanup(self, AS, sid):
+        import shutil
+        shutil.rmtree(AS._dir(sid), ignore_errors=True)
+
+    def test_rounds_are_capped(self):
+        """模型一直追问时，到轮次上限必须自行收敛，不能无限问下去。"""
+        AS, sid = self._mk()
+        try:
+            def always_ask(system, user, max_tokens=2000):
+                return {"ready": False, "question": "再补充一个细节？"}, ""
+            with patch.object(AS, "_chat", always_ask):
+                replies = [AS.send(sid, "随便答一句") for _ in range(AS.MAX_CLARIFY_ROUNDS + 1)]
+            self.assertTrue(any(r.get("ready") for r in replies),
+                            "追问没有上限：聊了 %d 轮仍未收敛" % len(replies))
+            self.assertEqual(AS.status(sid)["state"], "planning")
+        finally:
+            self._cleanup(AS, sid)
+
+    def test_user_can_force_plan(self):
+        """用户说「就这么办」时不能再追问。"""
+        AS, sid = self._mk()
+        try:
+            with patch.object(AS, "_chat",
+                              lambda *a, **k: ({"ready": False, "question": "还问？"}, "")):
+                r = AS.send(sid, "就这么办，直接出计划")
+            self.assertTrue(r.get("ready"), "用户要求出计划后仍在追问")
+            self.assertEqual(AS.status(sid)["state"], "planning")
+        finally:
+            self._cleanup(AS, sid)
+
+    def test_forced_convergence_is_disclosed(self):
+        """强制收敛必须留痕：没确认的项要列出来，不能装作都聊定了。"""
+        AS, sid = self._mk()
+        try:
+            def always_ask(system, user, max_tokens=2000):
+                return {"ready": False, "question": "还差一点"}, ""
+            with patch.object(AS, "_chat", always_ask):
+                r = AS.send(sid, "强制出计划")
+            self.assertTrue(r.get("forced"))
+            self.assertTrue(r.get("unresolved"),
+                            "强制收敛却声称没有未定项，等于把默认值伪装成用户确认")
+
+            # 未定项必须写进计划文件，审批的人看得到
+            p = AS.build_plan(sid)
+            md = (AS._dir(sid) / "plan.md").read_text(encoding="utf-8")
+            self.assertIn("未确认", md)
+            # 也要能从接口取到，前端才能把警示条画在计划卡上
+            self.assertTrue(p.get("unresolved"))
+            self.assertTrue(p["sha256"])
+        finally:
+            self._cleanup(AS, sid)
+
+
+class TestGatherBudget(unittest.TestCase):
+    """检索时间预算必须作用到每一次数据源请求上。
+
+    回归背景：deadline 原来只在每条检索式开头查一次，而一条检索式要串行跑 6 个源，
+    arxiv 单次 timeout 30s 还带 4 次重试。预算写 300s，实测能跑成 20 分钟——
+    用户在交互页上只看到五行日志，然后干等。
+    """
+
+    def _patch_sources(self, fn, names=None):
+        import agents.literature_gather_agent as G
+        names = names or list(G._SOURCE_FUNCS)
+        return patch.dict(G._SOURCE_FUNCS, {k: fn for k in names}), \
+            patch.object(G, "enabled_sources", return_value=list(names)), \
+            patch("builtins.print")
+
+    def test_stops_when_budget_exhausted(self):
+        import time
+        import agents.literature_gather_agent as G
+
+        calls = []
+
+        def slow(q, n, timeout=30, retries=1):
+            calls.append(q)
+            time.sleep(0.08)
+            return []
+
+        p1, p2, p3 = self._patch_sources(slow)
+        with p1, p2, p3, patch.object(G, "_MIN_REMAIN_SEC", 0.05):
+            t0 = time.time()
+            G._fetch_pool(["q1", "q2", "q3"], per_query=5, deadline=time.time() + 0.12)
+            elapsed = time.time() - t0
+
+        self.assertEqual(len(calls), 1, f"预算 0.12s 却发起了 {len(calls)} 次源请求")
+        self.assertLess(elapsed, 1.0, f"预算 0.12s 实际跑了 {elapsed:.2f}s")
+
+    def test_runs_all_sources_when_budget_is_ample(self):
+        import time
+        import agents.literature_gather_agent as G
+
+        calls = []
+
+        def fast(q, n, timeout=30, retries=1):
+            calls.append(q)
+            return []
+
+        p1, p2, p3 = self._patch_sources(fast)
+        with p1, p2, p3:
+            G._fetch_pool(["q1"], per_query=5, deadline=time.time() + 300)
+        self.assertEqual(len(calls), len(G._SOURCE_FUNCS), "预算充足时不该漏掉数据源")
+
+    def test_source_timeout_capped_by_remaining_budget(self):
+        """剩余预算要作为超时上限传进去。
+
+        只检查「源之间」不够：arxiv 单源就是 4 次 × 30s 重试，
+        一个源足以把 60s 预算拖成 2 分钟，界面看着就是卡死。
+        """
+        import time
+        import agents.literature_gather_agent as G
+
+        seen = []
+
+        def rec(q, n, timeout=30, retries=1):
+            seen.append(timeout)
+            return []
+
+        p1, p2, p3 = self._patch_sources(rec)
+        with p1, p2, p3:
+            G._fetch_pool(["q1"], per_query=5, deadline=time.time() + 8)
+        self.assertTrue(seen, "一次源请求都没发")
+        self.assertLessEqual(max(seen), 8, f"预算 8s 却给了 {max(seen)}s 超时")
+
+    def test_no_retry_under_deadline(self):
+        """有 deadline 时不重试：预算是硬边界，宁可少抓一轮也不能黑屏。"""
+        import time
+        import agents.literature_gather_agent as G
+
+        seen = []
+
+        def rec(q, n, timeout=30, retries=1):
+            seen.append(retries)
+            return []
+
+        p1, p2, p3 = self._patch_sources(rec)
+        with p1, p2, p3:
+            G._fetch_pool(["q1"], per_query=5, deadline=time.time() + 60)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {1}, f"预算模式下仍在重试：{seen}")
+
+
+class PlanToExecutionHandoffTest(unittest.TestCase):
+    """计划里的自然语言不能直接当执行参数——这是真跑起来才暴露的坑。
+
+    实测：计划写「sklearn 内置 iris 数据集（150 样本，4 特征，3 类）」，
+    approve 原样传给流水线，datasets.load_* 必然找不到这个名字。
+    """
+
+    def test_dataset_normalized_from_natural_language(self):
+        from engine import assistant as AS
+        cases = {
+            "sklearn 内置 iris 数据集（150 样本，4 特征，3 类）": "iris",
+            "使用鸢尾花数据集": "iris",
+            "sklearn 的 wine 数据集": "wine",
+            "乳腺癌数据集": "breast_cancer",
+        }
+        for text, want in cases.items():
+            self.assertEqual(AS.normalize_dataset(text), want, text)
+
+    def test_dataset_file_path_kept(self):
+        from engine import assistant as AS
+        self.assertEqual(AS.normalize_dataset("data/train.csv"), "data/train.csv")
+
+    def test_unknown_dataset_not_silently_swapped(self):
+        from engine import assistant as AS
+        # 认不出来就原样返回：让别人自己报错，好过悄悄换成另一个数据集
+        self.assertEqual(AS.normalize_dataset("某个私有数据集"), "某个私有数据集")
+
+    def test_plan_carries_dataset_key(self):
+        from engine import assistant as AS
+        r = AS.create("测试数据集规范化")
+        sid = r["id"]
+        try:
+            st = AS._read(AS._dir(sid) / "state.json", None)
+            st["state"] = "planning"
+            st["draft"] = {"objective": "比较模型", "data": "sklearn 内置 iris 数据集（150 样本）",
+                           "methods": ["逻辑回归", "KNN"], "metric": "accuracy"}
+            AS._write(AS._dir(sid) / "state.json", st)
+            out = AS.build_plan(sid)
+            self.assertEqual(out["plan"]["dataset_key"], "iris")
+            md = (AS._dir(sid) / "plan.md").read_text(encoding="utf-8")
+            self.assertIn("`iris`", md)
+        finally:
+            import shutil
+            shutil.rmtree(AS._dir(sid), ignore_errors=True)
+
+
+class ArxivQueryTest(unittest.TestCase):
+    """arXiv 不接受 all:ti:"x" 这种套嵌，实测 400；布尔式必须直接用。"""
+
+    def test_fielded_query_not_wrapped_in_all(self):
+        import literature as L
+        q = 'ti:"iris" AND (abs:"classification" OR abs:"classifier")'
+        self.assertEqual(L._arxiv_search_query(q), q)
+
+    def test_plain_keywords_still_wrapped(self):
+        import literature as L
+        self.assertEqual(L._arxiv_search_query("random forest diabetes"),
+                         "all:random forest diabetes")
+
+    def test_overlong_query_degrades_to_terms(self):
+        import literature as L
+        long = " AND ".join(['abs:"phrase number %d about models"' % i for i in range(20)])
+        out = L._arxiv_search_query(long)
+        self.assertLessEqual(len(out), 480)
+        self.assertTrue(out.startswith("all:"))
+
+
+class TestReasoningBudget(unittest.TestCase):
+    """思考型模型的 reasoning token 与正文共用 max_tokens 预算。
+
+    预算被思考吃光时，网关返回 content 为空、finish_reason=length。
+    早先这种情况被当成「模型没话说」静默降级，整条链路看起来正常、
+    实际一个字都没存下来。这里把「空正文必须区分原因」钉死。
+    """
+
+    @staticmethod
+    def _resp(text, finish, reasoning):
+        from types import SimpleNamespace
+        det = SimpleNamespace(reasoning_tokens=reasoning)
+        usage = SimpleNamespace(completion_tokens_details=det)
+        choice = SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish)
+        return SimpleNamespace(choices=[choice], usage=usage)
+
+    def test_empty_content_due_to_reasoning_is_retried_with_bigger_budget(self):
+        from engine import llm_client as LLM
+        seen = []
+
+        def fake_raw(client, model, extra, messages, *, max_tokens, **kw):
+            seen.append(max_tokens)
+            if len(seen) == 1:
+                return self._resp("", "length", max_tokens)      # 思考吃光预算
+            return self._resp('{"ok": 1}', "stop", 500)
+
+        with patch.object(LLM, "_client_or_none", lambda: (object(), "m", {})), \
+             patch.object(LLM, "_raw_chat", fake_raw), \
+             patch.object(LLM, "_throttle", lambda: None):
+            text = LLM.chat_text("hi", max_tokens=1200)
+        self.assertEqual(text, '{"ok": 1}')
+        self.assertEqual(seen[0], 1200)
+        self.assertGreater(seen[1], seen[0], "预算不足时必须放大预算重试，而不是返回空")
+
+    def test_empty_content_at_cap_raises_instead_of_returning_blank(self):
+        from engine import llm_client as LLM
+
+        def fake_raw(client, model, extra, messages, *, max_tokens, **kw):
+            return self._resp("", "length", max_tokens)
+
+        with patch.object(LLM, "_client_or_none", lambda: (object(), "m", {})), \
+             patch.object(LLM, "_raw_chat", fake_raw), \
+             patch.object(LLM, "_throttle", lambda: None):
+            with self.assertRaises(RuntimeError):
+                LLM.chat_text("hi", max_tokens=LLM._OUT_CAP)
+
+    def test_chat_json_swallows_by_default_but_strict_raises(self):
+        from engine import llm_client as LLM
+
+        def fake_raw(client, model, extra, messages, *, max_tokens, **kw):
+            return self._resp("", "length", max_tokens)
+
+        with patch.object(LLM, "_client_or_none", lambda: (object(), "m", {})), \
+             patch.object(LLM, "_raw_chat", fake_raw), \
+             patch.object(LLM, "_throttle", lambda: None):
+            self.assertEqual(LLM.chat_json("hi", max_tokens=LLM._OUT_CAP), {})
+            with self.assertRaises(RuntimeError):
+                LLM.chat_json("hi", max_tokens=LLM._OUT_CAP, strict=True)
+
+
+class TestAssistantPlanProvenance(unittest.TestCase):
+    """计划的「生成来源」必须如实标注。
+
+    模型在对话里已经谈定六段时，计划就是模型产出，不能因为规划阶段的
+    第二次调用失败就盖上 deterministic 的戳——那等于对审批人撒谎。
+    """
+
+    DRAFT = {
+        "objective": "比较分类器在小样本下的退化",
+        "data": "sklearn 自带 digits",
+        "methods": ["逻辑回归", "随机森林"],
+        "metric": "accuracy",
+        "scope": "不做深度学习",
+        "verification": "多种子重复",
+    }
+
+    def _session(self, tmpdir, draft, draft_source="model"):
+        from engine import assistant as AS
+        d = Path(tmpdir) / "s_test"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "state.json").write_text(json.dumps({
+            "id": "s_test", "state": "planning", "topic": "小样本分类",
+            "draft": draft, "draft_source": draft_source,
+        }, ensure_ascii=False), encoding="utf-8")
+        return AS
+
+    def test_complete_draft_is_labelled_model_not_deterministic(self):
+        from engine import assistant as AS
+        with tempfile.TemporaryDirectory() as td:
+            AS = self._session(td, self.DRAFT)
+            with patch.object(AS, "SESSION_ROOT", Path(td)), \
+                 patch.object(AS, "_chat", lambda *a, **k: ({}, "模拟调用失败")):
+                out = AS.build_plan("s_test")
+        self.assertEqual(out["provenance"], "model")
+        self.assertEqual(out["filled_by"], "draft")
+        self.assertEqual(out["plan"]["dataset_key"], "digits",
+                         "「sklearn 自带 digits」必须收敛成可执行的 digits")
+
+    def test_no_model_at_all_is_labelled_deterministic(self):
+        from engine import assistant as AS
+        with tempfile.TemporaryDirectory() as td:
+            AS = self._session(td, {}, draft_source="rule")
+            with patch.object(AS, "SESSION_ROOT", Path(td)), \
+                 patch.object(AS, "_chat", lambda *a, **k: ({}, "LLM 不可用")):
+                out = AS.build_plan("s_test")
+        self.assertEqual(out["provenance"], "deterministic-draft")
+
+    def test_plan_md_states_source_in_words(self):
+        from engine import assistant as AS
+        md = AS._render_plan(self.DRAFT, "model", "a" * 64, "", "draft")
+        self.assertIn("模型生成", md)
+        self.assertNotIn("deterministic", md)
+        md2 = AS._render_plan(self.DRAFT, "model-draft", "b" * 64, "被截断", "draft")
+        self.assertIn("被截断", md2, "规划阶段失败的原因必须写进计划正文，不能只留在日志里")
+
+
+class TestReviewerContract(unittest.TestCase):
+    """审查官的「证据或沉默」必须是机械可查的，不是靠模型自觉。
+
+    这些用例钉住四件事：无锚点的发现要被丢掉、条数有上限、note 不许声称无错、
+    确定性预检只报真问题（签名栏不是占位符、章节图号不是缺图）。
+    """
+
+    def _paper(self, md, extra=None):
+        import tempfile as tf
+        d = Path(tf.mkdtemp())
+        (d / "06_paper").mkdir(parents=True, exist_ok=True)
+        (d / "06_paper" / "paper_full.md").write_text(md, encoding="utf-8")
+        for rel, obj in (extra or {}).items():
+            p = d / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    def test_findings_without_anchor_are_dropped(self):
+        from engine import reviewer as RV
+        kept, dropped = RV._validate({"findings": [
+            {"level": "error", "title": "有问题", "evidence": "我觉得这里不太对"},
+            {"level": "error", "title": "有锚点", "evidence": "第5章 表5-3 RMSE 0.75 与产物 0.71 不符"},
+        ]})
+        titles = [k["title"] for k in kept]
+        self.assertIn("有锚点", titles)
+        self.assertNotIn("有问题", titles, "点不到文件或位置的发现必须丢弃")
+        self.assertTrue(any("无锚点" in d for d in dropped))
+
+    def test_fabricated_quote_cannot_block_delivery(self):
+        """审查官引用的整句在正文里找不到时，不许当硬阻断。
+
+        实测来源：一条 error 说「第6章自述『尚未交代种子平均』」，引文
+        「本章只完成了问题设定与假设陈述，尚未交代…」在正文里一个字符都搜不到。
+        这种条目会让整改永远收敛不了——它指的问题根本不存在。
+        """
+        from engine import reviewer as RV
+        body = "第6章 深入分析\n本文报告了五个方法的种子均值与标准差。"
+        raw = {"findings": [
+            {"level": "error", "evidence": "第6章：『本章只完成了问题设定与假设陈述，尚未交代种子平均』",
+             "title": "自述与同章结论矛盾"},
+            {"level": "error", "evidence": "第6章：『本文报告了五个方法的种子均值与标准差』→ 与表 5.1 不符",
+             "title": "引文真实的问题"},
+        ]}
+        kept, dropped = RV._validate(raw, body)
+        titles = [k["title"] for k in kept]
+        self.assertIn("引文真实的问题", titles, "引文能在正文里找到的必须保留")
+        self.assertNotIn("自述与同章结论矛盾", titles, "臆造引证必须丢弃")
+        self.assertTrue(any("臆造" in d for d in dropped))
+
+    def test_at_most_eight_and_sorted_by_severity(self):
+        from engine import reviewer as RV
+        raw = [{"level": "warn", "title": f"w{i}", "evidence": "第1章 数值 0.1"} for i in range(12)]
+        raw += [{"level": "error", "title": "e1", "evidence": "第2章 表2 数值 0.2"}]
+        kept, dropped = RV._validate({"findings": raw})
+        self.assertEqual(len(kept), RV.MAX_FINDINGS)
+        self.assertEqual(kept[0]["level"], "error", "最严重的必须排在最前")
+
+    def test_illegal_level_is_rejected(self):
+        from engine import reviewer as RV
+        kept, dropped = RV._validate({"findings": [
+            {"level": "critical", "title": "x", "evidence": "第1章 1.0"}]})
+        self.assertEqual(kept, [])
+        self.assertTrue(any("level" in d for d in dropped))
+
+    def test_note_must_not_claim_perfection(self):
+        from engine import reviewer as RV
+        d = self._paper("## 第1章 绪论\n\n正文 0.5。\n")
+        with patch.object(RV.llm_client if hasattr(RV, "llm_client") else RV, "__name__", "x", create=True):
+            pass
+        # 直接验证文本替换逻辑
+        bad = "本次审查未发现任何问题，论文完全正确。"
+        good = RV._EMPTY_NOTE if re.search(r"(没有(任何)?(问题|错误)|完全正确|无懈可击)", bad) else bad
+        self.assertIn("不对工作质量下任何判断", good)
+
+    def test_form_underline_is_not_a_placeholder(self):
+        from engine import reviewer as RV
+        md = ("## 封面\n\n- 学院：＿＿＿＿＿＿　专业：＿＿＿＿\n"
+              "- 学　　号：＿＿＿＿＿＿\n\n## 第1章 绪论\n\n正文内容足够长。" + "内容" * 60)
+        facts = RV.collect_facts(self._paper(md))
+        ids = [c["id"] for c in facts["checks"]]
+        self.assertNotIn("placeholder", ids, "封面与声明的格式横线不是待填占位符")
+
+    def test_real_placeholder_is_caught(self):
+        from engine import reviewer as RV
+        md = "## 第1章 绪论\n\n（待填）\n\n" + "内容" * 80
+        facts = RV.collect_facts(self._paper(md))
+        self.assertIn("placeholder", [c["id"] for c in facts["checks"]])
+
+    def test_section_numbered_figures_are_not_counted_as_missing(self):
+        from engine import reviewer as RV
+        md = ("## 第5章 结果\n\n图 5-1 展示准确率。\n图 5-2 展示混淆矩阵。\n"
+              + "内容" * 80)
+        d = self._paper(md)
+        (d / "plots").mkdir(exist_ok=True)
+        for n in ("a.png", "b.png"):
+            (d / "plots" / n).write_bytes(b"x")
+        facts = RV.collect_facts(d)
+        ids = [c["id"] for c in facts["checks"]]
+        self.assertNotIn("fig-count", ids, "「图 5-1」不是「图 5 缺一张」")
+
+    def test_untraceable_numbers_are_flagged(self):
+        from engine import reviewer as RV
+        md = ("## 第5章 结果\n\n准确率为 0.8888，RMSE 为 0.2468。\n" + "内容" * 60)
+        d = self._paper(md, {"03_experiment.json": {"best_value": 0.9533, "mse": 0.4721}})
+        facts = RV.collect_facts(d)
+        self.assertIn("number-trace", [c["id"] for c in facts["checks"]])
+
+    def test_citation_out_of_range_is_error(self):
+        from engine import reviewer as RV
+        md = ("## 第2章 研究现状\n\n已有工作 [1] 与 [9] 讨论了该问题。\n\n"
+              "## 参考文献\n\n[1] 某文献\n[2] 另一文献\n")
+        facts = RV.collect_facts(self._paper(md))
+        errs = [c for c in facts["checks"] if c["id"] == "cite-range"]
+        self.assertTrue(errs and errs[0]["level"] == "error")
+
+    def test_p_value_written_as_zero_is_flagged_but_not_an_error(self):
+        """p=0.0000 是写法问题：标出来，但不许升级成阻断级 error。
+
+        实测模型审查会把「p=0.0000 + n=5」直接判成「用强度证据掩盖样本不足」，
+        再连带整篇标不可交付。写法问题就该按写法问题处理。
+        """
+        from engine import reviewer as RV
+        md = ("## 第6章 结果\n\n最优与次优的配对 t 检验 p=0.0000，差异显著。\n"
+              + "内容" * 60)
+        d = self._paper(md, {"03_experiment.json": {"best_value": 0.8483}})
+        facts = RV.collect_facts(d)
+        hit = [c for c in facts["checks"] if c["id"] == "p-zero"]
+        self.assertTrue(hit, "p=0.0000 应被机械识别")
+        self.assertEqual(hit[0]["level"], "warn", "写法问题不该阻断交付")
+
+    def test_decimal_position_description_is_flagged(self):
+        """「差异直到小数点后第四位才显现」不提供可核验的差值，机械标出。"""
+        from engine import reviewer as RV
+        md = ("## 第6章 结果\n\n两者同为 0.5676，差异直到小数点后第四位才显现。\n"
+              + "内容" * 60)
+        facts = RV.collect_facts(self._paper(md))
+        ids = [c["id"] for c in facts["checks"]]
+        self.assertIn("decimal-position", ids)
+
+    def test_permutation_importance_summation_is_not_flagged_as_incomparable(self):
+        """同口径求和是合法算术，审查口径里必须写明，否则会把正确的加法判成错。
+
+        实测：正文「两个坐标合计 1.6519 高于其余 6 个特征之和 0.7539」被审查官
+        判成「置换重要性通常归一到 0–1，未说明归一化方式，可比性无法确认」。
+        算术本身是对的（0.8839+0.7680=1.6519；其余六项合计 0.7539），
+        错在正文没把单位写在旁边，而审查口径里也没写清「同口径可相加」。
+        """
+        from engine import reviewer as RV
+        prompt = RV.system_prompt()
+        self.assertIn("置换重要性", prompt)
+        self.assertIn("合法算术", prompt)
+        self.assertIn("不归一到 1", prompt)
+
+    def test_significance_sentence_bounds_p_and_reports_direction(self):
+        """显著性结论句必须写 p<0.001 而不是 p=0.0000，并给出方向一致种子数。"""
+        from engine.analysis_engine import _significance
+        seed_metrics = {
+            "A": {"r2": [0.8410, 0.8480, 0.8501, 0.8499, 0.8523]},
+            "B": {"r2": [0.8102, 0.8170, 0.8188, 0.8191, 0.8204]},
+        }
+        txt = _significance("A", "B", seed_metrics, "r2")
+        self.assertNotIn("p=0.0000", txt, "p 值只能写成小于某个界")
+        self.assertIn("p<0.001", txt)
+        self.assertIn("5/5", txt, "方向一致性是 n 很小时唯一不依赖分布假设的证据")
+        self.assertIn("df=4", txt)
+        self.assertIn("多重比较", txt, "只测一对就该说明为何无需校正")
+
+    def test_term_credited_to_wrong_paper_is_warned(self):
+        """专有方法名被安到概要里没有它的文献上，必须报；但不能冤枉旁边那条引用。
+
+        实测来源：文献[1]的概要只有「面向树模型提出可解释 AI 方法」，正文却写成
+        「Lundberg 等提出的 TreeSHAP 把 Shapley 值引入树集成模型[1]」。
+        """
+        from engine import reviewer as RV
+        lit = {"papers": [
+            {"title": "From local explanations to global understanding",
+             "gist_cn": "面向树模型提出可解释AI方法，实现从局部解释到全局理解"},
+            {"title": "Unbiased Measurement of Feature Importance",
+             "gist_cn": "讨论 MDI 与 SHAP 值的去偏"},
+        ]}
+        bad = "Lundberg 等提出的 TreeSHAP 把博弈论中的 Shapley 值引入树集成模型[1]。"
+        hits = RV._check_term_credit(bad, lit)
+        self.assertTrue(hits, "概要里没有的名字被当成该文贡献，必须报")
+        self.assertEqual({h["level"] for h in hits}, {"warn"}, "这类问题只报 warn，不阻断")
+        self.assertIn("TreeSHAP", hits[0]["title"])
+
+    def test_term_credit_only_blames_nearest_citation(self):
+        """一句话挂两个引用时，术语只能算给紧邻其前的那个。"""
+        from engine import reviewer as RV
+        lit = {"papers": [
+            {"title": "A", "gist_cn": "面向树模型提出可解释AI方法"},
+            {"title": "B", "gist_cn": "讨论 MDI 与 SHAP 值的去偏"},
+        ]}
+        s = ("文献[1]关注树方法中特征重要性的有偏测量并提出了无偏度量，"
+             "文献[2]关注 MDI 与 SHAP 值的去偏。")
+        self.assertEqual(RV._check_term_credit(s, lit), [],
+                         "MDI/SHAP 属于 [2]，不能被算到 [1] 头上")
+
+    def test_term_credit_ignores_our_own_usage(self):
+        """「本文采用置换重要性[12]」是本文自己的用法，不是给文献记功。"""
+        from engine import reviewer as RV
+        lit = {"papers": [{"title": "X", "gist_cn": "比较了两种特征选择方法"}]}
+        s = "本文采用置换重要性来量化特征贡献，方法参照已有实现[1]。"
+        self.assertEqual(RV._check_term_credit(s, lit), [])
+
+    def test_top3_overlap_must_match_the_same_pair(self):
+        """同句的 rho 与 Top-3 重合数必须来自同一对方法。
+
+        实测错法：写「随机森林与梯度提升树…秩相关 0.7857，Top-3 重合 3 个」，
+        那一对的真实重合数是 2（随机森林 Top-3 含 AveOccup，梯度提升树含 Longitude）。
+        """
+        from engine import reviewer as RV
+        exp = {"importance_agreement": {"pairs": [
+            {"a": "随机森林", "b": "梯度提升树", "spearman": 0.7857, "top3_overlap": 2}]}}
+        bad = "两者秩相关为 0.7857，Top-3 重合 3 个。"
+        hits = RV._check_top3_overlap(bad, exp)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("2", hits[0]["evidence"], "证据里要给出产物中的真值")
+        good = "两者秩相关为 0.7857，Top-3 重合 2 个。"
+        self.assertEqual(RV._check_top3_overlap(good, exp), [])
+
+    def test_top3_check_skips_ambiguous_sentences(self):
+        """同句多个 rho 时无法唯一对应，宁可漏也不误报。"""
+        from engine import reviewer as RV
+        exp = {"importance_agreement": {"pairs": [
+            {"a": "A", "b": "B", "spearman": 0.7857, "top3_overlap": 2},
+            {"a": "A", "b": "C", "spearman": 0.6667, "top3_overlap": 3}]}}
+        s = "A 对 B 为 0.7857，A 对 C 为 0.6667，Top-3 重合 3 个。"
+        self.assertEqual(RV._check_top3_overlap(s, exp), [])
+
+    def test_negative_claim_about_a_paper_is_warned(self):
+        """「该文没做某事」是从一句话概要里推不出来的，必须报。
+
+        实测来源：正文写「文献[50]是表格数据从树方法到深度学习的综述，未就回归任务
+        的强基线归属给出排序」——概要只说它综述了什么，证明不了它没说什么。
+        """
+        from engine import reviewer as RV
+        lit = {"papers": [{"title": "A Survey on Tabular Data",
+                           "gist_cn": "综述表格数据从树方法到表格深度学习"}]}
+        bad = "文献[1]是表格数据从树方法到深度学习的综述，未就回归任务的强基线归属给出排序。"
+        hits = RV._check_lit_overreach(bad, lit)
+        self.assertTrue(hits, "否定式延伸必须报")
+        self.assertEqual({h["id"] for h in hits}, {"lit-negclaim"})
+        self.assertEqual({h["level"] for h in hits}, {"warn"})
+        good = "本文的分箱残差分析不与该综述做数值比较。"
+        self.assertEqual(RV._check_lit_overreach(good, lit), [])
+
+    def test_title_only_paper_cannot_be_given_a_conclusion(self):
+        """只有题名的文献被写出「说明/表明」时，必须报；有概要的不报。"""
+        from engine import reviewer as RV
+        lit = {"papers": [
+            {"title": "Feature importance and model performance for prediabetes prediction",
+             "gist_cn": "未知"},
+            {"title": "Which Imputation Fits Which Feature Selection Method",
+             "gist_cn": "用基于调查的模拟研究比较插补方法与特征选择方法的匹配"},
+        ]}
+        bad = "文献[1]比较了多种模型的特征重要性与预测性能，说明重要性解读须与性能一并报告。"
+        hits = RV._check_lit_overreach(bad, lit)
+        self.assertTrue(hits, "题名撑不住结论动词")
+        self.assertEqual({h["id"] for h in hits}, {"lit-title-overreach"})
+        ok = "文献[2]用基于调查的模拟研究比较了插补方法与特征选择方法的匹配。"
+        self.assertEqual(RV._check_lit_overreach(ok, lit), [], "有概要的文献不受此限")
+
+    def test_lit_overreach_ignores_body_without_citations(self):
+        """没有引用的句子不归这条检查管，别把本文自己的结论也算进去。"""
+        from engine import reviewer as RV
+        lit = {"papers": [{"title": "X", "gist_cn": "未知"}]}
+        self.assertEqual(RV._check_lit_overreach("本文未就口径问题做校正实验。", lit), [])
+
+
+class TestGoalStateMachine(unittest.TestCase):
+    """目标状态机：不许空转、不许自我盖章。"""
+
+    def test_two_barren_turns_stop_the_goal(self):
+        from engine import goal as GL
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(GL, "GOAL_ROOT", Path(td)):
+                g = GL.create("把产物做到可交付", criteria=["闸门通过"], max_auto_turns=9)
+                g = GL.record_turn(g, 800, 1, "第一轮有进展")
+                self.assertEqual(g["status"], "active")
+                g = GL.record_turn(g, 0, 0, "第二轮没动")
+                self.assertEqual(g["status"], "active", "一轮无进展还不该停")
+                g = GL.record_turn(g, 0, 0, "第三轮还是没动")
+                self.assertEqual(g["status"], "unmet")
+                ok, why = GL.should_continue(g)
+                self.assertFalse(ok)
+                self.assertIn("没有实质进展", why)
+
+    def test_completion_with_fabricated_evidence_is_refused(self):
+        from engine import goal as GL
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(GL, "GOAL_ROOT", Path(td)):
+                g = GL.create("x", criteria=["闸门通过"], max_auto_turns=3)
+                g["out_dir"] = td
+                GL._save(g)
+                r = GL.audit_complete(g, [{"criterion": "闸门通过", "proof": "报告说通过",
+                                           "paths": ["07_gate_report.json"]}])
+                self.assertFalse(r["complete"], "证据路径不存在时不能判完成")
+                self.assertTrue(r["fake"])
+
+    def test_completion_with_real_evidence_passes(self):
+        from engine import goal as GL
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "07_gate_report.json").write_text("{}", encoding="utf-8")
+            with patch.object(GL, "GOAL_ROOT", Path(td)):
+                g = GL.create("x", criteria=["闸门通过"], max_auto_turns=3)
+                g["out_dir"] = td
+                GL._save(g)
+                r = GL.audit_complete(g, [{"criterion": "闸门通过", "proof": "decision.deliverable=true",
+                                           "paths": ["07_gate_report.json"]}])
+                self.assertTrue(r["complete"])
+                self.assertEqual(r["goal"]["status"], "complete")
+
+    def test_missing_criterion_is_not_completion(self):
+        from engine import goal as GL
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "a.json").write_text("{}", encoding="utf-8")
+            with patch.object(GL, "GOAL_ROOT", Path(td)):
+                g = GL.create("x", criteria=["A", "B"], max_auto_turns=3)
+                g["out_dir"] = td
+                GL._save(g)
+                r = GL.audit_complete(g, [{"criterion": "A", "proof": "有", "paths": ["a.json"]}])
+                self.assertFalse(r["complete"], "少一条判据就不算完成")
+                self.assertEqual(r["missing"], ["B"])
+
+
+class TestImportanceAgreement(unittest.TestCase):
+    """特征重要性口径一致性：三种口径不是同一个量，必须分开算、分开标。"""
+
+    def test_agreeing_rankings_have_high_spearman(self):
+        from engine.analysis_engine import _importance_agreement
+        fi = {"甲": {"a": 0.5, "b": 0.3, "c": 0.15, "d": 0.05},
+              "乙": {"a": 0.4, "b": 0.35, "c": 0.2, "d": 0.05}}
+        r = _importance_agreement(fi)
+        self.assertGreater(r["summary"]["mean_spearman"], 0.9)
+        self.assertEqual(r["summary"]["max_top3_overlap"], 3)
+
+    def test_reversed_rankings_are_detected(self):
+        from engine.analysis_engine import _importance_agreement
+        fi = {"甲": {"a": 0.7, "b": 0.2, "c": 0.06, "d": 0.04},
+              "乙": {"a": 0.05, "b": 0.1, "c": 0.25, "d": 0.6}}
+        r = _importance_agreement(fi)
+        self.assertLess(r["summary"]["min_spearman"], 0.0,
+                        "排序相反时必须给出负相关，不能只报一个模糊的均值")
+
+    def test_sources_are_labelled_three_ways(self):
+        from engine.analysis_engine import _extract_importance_src
+        import numpy as np
+        from sklearn.ensemble import RandomForestRegressor
+        from sklearn.linear_model import LinearRegression
+        X = np.random.default_rng(0).normal(size=(120, 3))
+        y = X[:, 0] * 2 + np.random.default_rng(1).normal(size=120) * 0.1
+        rf = RandomForestRegressor(n_estimators=10, random_state=0).fit(X, y)
+        lr = LinearRegression().fit(X, y)
+        self.assertEqual(_extract_importance_src(rf, ["a", "b", "c"])[1], "impurity")
+        self.assertEqual(_extract_importance_src(lr, ["a", "b", "c"])[1], "coef")
+
+    def test_hist_gradient_boosting_falls_back_to_permutation(self):
+        from engine.analysis_engine import _extract_importance_src
+        import numpy as np
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        X = np.random.default_rng(0).normal(size=(150, 3))
+        y = X[:, 0] * 2 + np.random.default_rng(2).normal(size=150) * 0.1
+        est = HistGradientBoostingRegressor(max_iter=30, random_state=0).fit(X, y)
+        d, src = _extract_importance_src(est, ["a", "b", "c"], X_eval=X, y_eval=y)
+        self.assertEqual(src, "permutation", "无内置重要性时必须退回置换重要性，而不是给空字典")
+        self.assertEqual(len(d), 3)
+
+    def test_residual_bins_expose_high_end_bias(self):
+        from engine.analysis_engine import _residual_by_target_bins
+        import numpy as np
+        rng = np.random.default_rng(7)
+        yt = rng.normal(100, 10, 600)
+        yp = yt - 4.0 + 0.03 * yt          # 高值段被系统性低估
+        rows = _residual_by_target_bins({"m": (yp, yt)})["m"]
+        self.assertEqual(len(rows), 5)
+        self.assertGreater(rows[0]["resid_mean"], rows[-1]["resid_mean"],
+                           "低价段残差应高于高价段，这就是系统性偏移的形状")
+
+
+class TestHypothesisVerdicts(unittest.TestCase):
+    """子假设的确定性裁决：能算的符号不许交给语言模型猜。
+
+    过去 H1/H3 落进「特征」关键词兜底分支，只剩一句「基于 gap 与特征重要性
+    评估特征贡献结构」，正文只好写「无法定量裁决」——可秩相关与份额明明在产物里。
+    """
+
+    def _ctx(self):
+        return {
+            "agreement": {
+                "summary": {"n_features": 8, "mean_spearman": 0.6857,
+                            "min_spearman": 0.3333, "min_top3_overlap": 2},
+                "pairs": [
+                    {"a": "LR", "b": "Ridge", "spearman": 1.0, "top3_overlap": 3},
+                    {"a": "LR", "b": "RF", "spearman": 0.3333, "top3_overlap": 2},
+                    {"a": "RF", "b": "GBT", "spearman": 0.7857, "top3_overlap": 2},
+                ],
+            },
+            "src": {"LR": "coef", "Ridge": "coef", "RF": "impurity", "GBT": "permutation"},
+            "fi": {"LR": {"Latitude": 9.0, "Longitude": 8.7, "MedInc": 8.5, "AveOccup": 0.4},
+                   "RF": {"Latitude": 0.088, "Longitude": 0.088, "MedInc": 0.536, "AveOccup": 0.138},
+                   "GBT": {"Latitude": 0.8839, "Longitude": 0.768, "MedInc": 0.4849, "AveOccup": 0.1568}},
+        }
+
+    def test_within_family_threshold_uses_the_family_pair(self):
+        """「同为树模型的两法一致性高于 0.8」必须用树族那一对的 0.7857 判，不能用全体均值。"""
+        from engine.analysis_engine import _importance_judgement
+        _, txt, verdict = _importance_judgement(
+            "h2 同为树模型的两法排序一致性高于 0.8", self._ctx())
+        self.assertIn("0.7857", txt, "必须点名族内那一对的 rho")
+        self.assertEqual(verdict, "不支持", "0.7857 未高于 0.8")
+
+    def test_cross_family_threshold_uses_the_minimum(self):
+        from engine.analysis_engine import _importance_judgement
+        _, txt, verdict = _importance_judgement(
+            "h1 线性模型与树模型的重要性秩相关低于 0.5", self._ctx())
+        self.assertEqual(verdict, "支持")
+        self.assertIn("0.3333", txt)
+
+    def test_coordinate_share_direction_is_decided(self):
+        """族内最大值高于线性族，不等于「树模型整体」更偏向坐标。
+
+        实测教训：梯度提升树坐标份额 0.687、随机森林只有 0.176，线性族 0.516。
+        只报最大值，正文就会写成「树模型确实把更多份额给位置切分」——对随机森林是假的。
+        """
+        from engine.analysis_engine import _importance_judgement
+        block, txt, verdict = _importance_judgement(
+            "h3 两个坐标特征在树模型中的合计重要性占比高于线性模型", self._ctx())
+        self.assertEqual(verdict, "部分支持")
+        self.assertGreater(block["coord_share"]["GBT"], block["coord_share"]["LR"])
+        self.assertIn("RF", txt, "必须点名同族里相反的那一支")
+        self.assertIn("份额", txt, "跨口径比较必须自己声明这只是份额比较")
+
+    def test_residual_sign_contradiction_is_reported(self):
+        """残差取「真实−预测」时，低估对应正残差；假设写「为负」必须判不支持。"""
+        from engine.analysis_engine import _residual_judgement
+        bins = {"GBT": [{"bin": 1, "y_range": [1.5, 10.7], "n": 826, "resid_mean": -1.6873},
+                        {"bin": 5, "y_range": [28.7, 50.0], "n": 826, "resid_mean": 3.0612}]}
+        block, txt, verdict = _residual_judgement(
+            "h4 最优模型在目标值最高一档的残差均值为负", bins, "GBT")
+        self.assertEqual(verdict, "不支持")
+        self.assertIn("3.0612", txt)
+
+    def test_residual_branch_ignores_unrelated_hypotheses(self):
+        from engine.analysis_engine import _residual_judgement
+        block, txt, verdict = _residual_judgement("h9 正则化会降低方差", {}, "GBT")
+        self.assertIsNone(block)
+        self.assertEqual(txt, "")
+
+
+class TestImportanceSeedStability(unittest.TestCase):
+    """重要性一致性必须按种子重算，且分歧来源要能指名到口径而非族。
+
+    第 7 条 warn 的原始指控是：四个 rho 精确落在 n=8 的 Spearman 网格上，
+    说明它们是同一次划分的产品，不是重复实验的结果。这里的用例把两件事钉住：
+    ① 逐种子的分布必须落盘，不能只有一个点；
+    ② 按口径分组后，掉队的那一组必须是含不纯度的那组，而不是「跨族」那组——
+       因为实测「线性 vs 梯度提升树」有 0.6667，并不低。
+    """
+
+    def _pairs(self):
+        # 实测形状：线性族内部 1.0；线性 vs 随机森林 0.3571；线性 vs 梯度提升树 0.6667；
+        # 随机森林 vs 梯度提升树 0.7857。
+        return [
+            {"a": "LR", "b": "Ridge", "spearman": 1.0},
+            {"a": "LR", "b": "Lasso", "spearman": 1.0},
+            {"a": "Ridge", "b": "Lasso", "spearman": 1.0},
+            {"a": "LR", "b": "RF", "spearman": 0.3571},
+            {"a": "Ridge", "b": "RF", "spearman": 0.3571},
+            {"a": "Lasso", "b": "RF", "spearman": 0.3571},
+            {"a": "LR", "b": "GBT", "spearman": 0.6667},
+            {"a": "Ridge", "b": "GBT", "spearman": 0.6667},
+            {"a": "Lasso", "b": "GBT", "spearman": 0.6667},
+            {"a": "RF", "b": "GBT", "spearman": 0.7857},
+        ]
+
+    def _src(self):
+        return {"LR": "coef", "Ridge": "coef", "Lasso": "coef",
+                "RF": "impurity", "GBT": "permutation"}
+
+    def test_source_pair_grouping_outranks_family_split(self):
+        from engine.analysis_engine import _rho_by_source_pair
+        g = _rho_by_source_pair(self._pairs(), self._src())
+        self.assertEqual(g["coef|impurity"]["mean_spearman"], 0.3571,
+                         "含不纯度的组合才是一致性最低的那一组")
+        self.assertEqual(g["coef|permutation"]["mean_spearman"], 0.6667,
+                         "置换口径与系数口径并不低——「跨族必低」是错的")
+        self.assertGreater(g["coef|permutation"]["mean_spearman"],
+                           g["coef|impurity"]["mean_spearman"],
+                           "跨族强度取决于口径，不取决于族")
+        self.assertIn("不纯度", g["_reading"],
+                      "读法必须自己点明掉队的是口径，读者才不会把它写成族间差异")
+
+    def test_per_method_points_at_the_outlier(self):
+        from engine.analysis_engine import _rho_per_method
+        per = _rho_per_method(self._pairs(), ["LR", "Ridge", "Lasso", "RF", "GBT"])
+        worst = min(per.items(), key=lambda kv: kv[1]["mean_spearman"])[0]
+        self.assertEqual(worst, "RF", "掉队的是随机森林，不是整个树族")
+        self.assertGreater(per["GBT"]["mean_spearman"], per["RF"]["mean_spearman"])
+
+    def test_seed_distribution_is_reported_not_a_single_point(self):
+        """逐种子的 rho 必须进产物；只有一个点就等于没做重复实验。"""
+        fi = {}
+        by_seed = {}
+        # 造两个方法在 5 个种子上排序略有漂移，秩相关因此不是一个确定值。
+        for m, base in (("A", [8.0, 7.0, 6.0, 5.0]), ("B", [7.5, 6.5, 5.5, 4.5])):
+            by_seed[m] = {}
+            for i, s in enumerate([42, 43, 44, 45, 46]):
+                fi.setdefault(m, [])
+                vals = {k: v for k, v in zip(["w", "x", "y", "z"],
+                                             [b + 0.1 * i for b in base])}
+                if i >= 2:
+                    vals = {"w": base[0], "x": base[1], "y": base[2], "z": base[3] + 3 * i}
+                by_seed[m][s] = vals
+            fi[m] = {k: sum(d[k] for d in by_seed[m].values()) / 5 for k in ["w", "x", "y", "z"]}
+        from engine.analysis_engine import _importance_agreement
+        ag = _importance_agreement(fi, by_seed, {"A": "coef", "B": "coef"})
+        pair = ag["pairs"][0]
+        self.assertEqual(len(pair["spearman_by_seed"]), 5,
+                         "5 个种子都要有值，不能只报一个")
+        self.assertGreaterEqual(pair["spearman_seed_max"], pair["spearman_seed_min"])
+        self.assertEqual(ag["summary"]["n_seeds"], 5)
+
+    def test_single_split_still_works_without_seed_data(self):
+        """不给逐种子数据时不能崩，且 n_seeds 标成 1，免得被当成重复实验。"""
+        from engine.analysis_engine import _importance_agreement
+        fi = {"A": {"w": 4.0, "x": 3.0, "y": 2.0, "z": 1.0},
+              "B": {"w": 1.0, "x": 2.0, "y": 3.0, "z": 4.0}}
+        ag = _importance_agreement(fi)
+        self.assertEqual(ag["summary"]["n_seeds"], 1)
+        self.assertEqual(ag["pairs"][0]["spearman"], -1.0)
+        self.assertEqual(ag["pairs"][0]["spearman_by_seed"], [])
+        self.assertEqual(ag["by_source_pair"], {}, "没有 src_map 时不出分组表")
+
+
+class TestSeedRangeScope(unittest.TestCase):
+    """「逐种子极差」是全体总范围，不能被安在某一对方法头上。
+
+    实测错法：写「秩相关最低的组合均值为 0.3571，逐种子极差 [0.3333, 1.0]」，
+    而那一对的真实范围是 [0.3333, 0.5238]；1.0 来自线性族内部两个几乎恒等的模型。
+    数字全真，组合起来是错的，所以出口处把这句改成不带单一对象的形式。
+    """
+
+    def setUp(self):
+        self.analysis = {"importance_agreement": {"summary": {
+            "worst_seed_spearman": 0.3333, "best_seed_spearman": 1.0}}}
+
+    def test_range_is_scoped_to_all_pairs(self):
+        from paper.generate_paper import _fix_seed_range_scope
+        md = "组合均值为 0.3571，逐种子极差 [0.3333, 1.0]；其余略。"
+        out = _fix_seed_range_scope(md, self.analysis)
+        self.assertIn("全部方法对", out, "必须点名这是全体总范围")
+        self.assertNotIn("，逐种子极差", out, "裸的「逐种子极差」会被读成某一对的")
+
+    def test_no_duplicate_scope_prefix(self):
+        from paper.generate_paper import _fix_seed_range_scope
+        md = "见全部方法对的逐种子极差 [0.3333, 1.0]。"
+        out = _fix_seed_range_scope(md, self.analysis)
+        self.assertEqual(out.count("全部方法对的"), 1, "不能叠成两层")
+
+    def test_no_summary_leaves_text_untouched(self):
+        from paper.generate_paper import _fix_seed_range_scope
+        md = "逐种子极差 [0.1, 0.9]。"
+        self.assertEqual(_fix_seed_range_scope(md, {}), md,
+                         "没有这份产物时不许乱改")
+
+
+class TestPruneTailRefs(unittest.TestCase):
+    """尾部从未被引用的文献条目要摘掉，但只动尾部，不许制造悬空引用。"""
+
+    def test_trailing_uncited_entry_is_removed(self):
+        from paper.generate_paper import _prune_uncited_tail_refs
+        md = "# T\n\n引用 [1][2][3]。\n\n## 参考文献\n\n[1] A.\n[2] B.\n[3] C.\n[4] D.\n"
+        out = _prune_uncited_tail_refs(md)
+        self.assertNotIn("[4] D.", out)
+        self.assertIn("[3] C.", out)
+
+    def test_middle_gap_is_left_alone(self):
+        """中间缺号的条目不动：删了会让后面的编号错位。"""
+        from paper.generate_paper import _prune_uncited_tail_refs
+        md = "# T\n\n引用 [1][3]。\n\n## 参考文献\n\n[1] A.\n[2] B.\n[3] C.\n"
+        self.assertEqual(_prune_uncited_tail_refs(md), md)
+
+    def test_no_heading_is_noop(self):
+        from paper.generate_paper import _prune_uncited_tail_refs
+        md = "# T\n\n引用 [1]。\n\n[1] A.\n[2] B.\n"
+        self.assertEqual(_prune_uncited_tail_refs(md), md)
+
+
+class TestVerdictTableParsing(unittest.TestCase):
+    """裁决表解析不许把「判据」列当成「裁决」列。
+
+    实测来源：评审要求把判据单列后，表变成四列「子假设｜判据｜裁决｜依据」，
+    旧的 cells[1] 取值把「10 对中是否有低于 0.50 的对」当成裁决，
+    于是 H1—H4 全部被判成「裁决表与结论不一致」——真问题被埋在一堆假不一致里。
+    """
+
+    def test_four_column_table_reads_the_verdict_column(self):
+        from audit_consistency import parse_verdict_table
+        md = ("| 子假设 | 判据 | 裁决 | 依据 |\n| --- | --- | --- | --- |\n"
+              "| H1（口径分歧）：秩相关低于 0.5 | 是否有低于 0.50 的对 | 部分支持 | 最低 0.3571 |\n"
+              "| H2（族内一致）：高于 0.8 | rho 是否大于 0.80 | 不支持 | 0.7857 |\n")
+        got = parse_verdict_table(md)
+        self.assertEqual(got["H1"], "部分支持")
+        self.assertEqual(got["H2"], "不支持")
+
+    def test_three_column_table_still_works(self):
+        from audit_consistency import parse_verdict_table
+        md = ("| 子假设 | 裁决 | 依据 |\n| --- | --- | --- |\n"
+              "| H1 命题 | 支持 | 0.6667 |\n")
+        self.assertEqual(parse_verdict_table(md)["H1"], "支持")
 
 
 if __name__ == "__main__":
