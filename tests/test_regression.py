@@ -2135,6 +2135,52 @@ class TestReadBudget(unittest.TestCase):
         self.assertLessEqual(seen["timeout"], 40, f"超时 {seen['timeout']}s 超出剩余预算")
 
 
+class TestSklearnParamCompat(unittest.TestCase):
+    """跨 sklearn 版本的参数名适配。
+
+    1.10 起 LogisticRegression 的 C 被 alpha 取代（官方：alpha=1/C 等价），
+    旧写法先刷 FutureWarning，1.14 直接报错。同一份 spec 要能在新旧版本上都跑。
+    """
+
+    def test_C_converted_to_alpha_on_new_sklearn(self):
+        from engine import analysis_engine as A
+        from sklearn.linear_model import LogisticRegression
+
+        if A._SK_VER < (1, 10):
+            self.skipTest("当前 sklearn 尚不涉及 alpha")
+        out = A._params_for_version(LogisticRegression, {"C": 0.5, "max_iter": 5000})
+        self.assertNotIn("C", out, "C 未被替换，新版 sklearn 会报警/报错")
+        self.assertAlmostEqual(out["alpha"], 2.0, msg="alpha 应等于 1/C")
+
+    def test_classes_without_alpha_untouched(self):
+        from engine import analysis_engine as A
+        from sklearn.svm import SVC
+
+        p = {"C": 1.0, "kernel": "rbf"}
+        self.assertEqual(A._params_for_version(SVC, p), p, "SVC 的 C 仍然有效，不该被改")
+
+    def test_build_estimator_no_deprecated_warning(self):
+        """构造+拟合逻辑回归不该再抛 FutureWarning。"""
+        import warnings
+        from engine import analysis_engine as A
+
+        est = A.build_estimator({"estimator": "sklearn.linear_model.LogisticRegression",
+                                 "params": {"C": 1.0, "max_iter": 5000,
+                                            "random_state": "<seed>"}}, 42)
+        self.assertIsNotNone(est)
+        import numpy as np
+        X = np.random.RandomState(0).rand(60, 4)
+        y = (X[:, 0] > 0.5).astype(int)
+        with warnings.catch_warnings(record=True) as caught:
+            # 这里一定要 simplefilter("always")：模块级已把 sklearn 的
+            # FutureWarning 折叠掉了，不重置就永远抓不到，测试等于没写。
+            warnings.simplefilter("always")
+            est.fit(X, y)
+        bad = [w for w in caught if issubclass(w.category, FutureWarning)
+               and "deprecated" in str(w.message)]
+        self.assertEqual(bad, [], f"仍在抛弃用警告：{[str(w.message) for w in bad]}")
+
+
 class TestOutputCap(unittest.TestCase):
     """有墙上时间预算的调用必须能封住输出预算。
 

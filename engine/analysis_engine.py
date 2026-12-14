@@ -13,10 +13,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
 import matplotlib
+
+# sklearn 每折每模型都会抛一条 FutureWarning（参数弃用、默认值变更），
+# 5 折 × 5 方法就是几十条，整段日志被黄色提示刷屏，真正的阶段行反而看不见。
+# 只按「模块 + 类别」折叠库自身的版本演进提示，不接管 showwarning：
+# 我们自己代码和数据层面的警告必须照常打印，那是真问题，不能一起吞掉。
+warnings.filterwarnings("ignore", category=FutureWarning, module=r"(sklearn|scipy)\..*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"(sklearn|scipy)\..*")
+_WARN_NOTE = "已折叠 sklearn/scipy 的版本弃用提示（其余警告照常输出）"
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -1126,6 +1135,48 @@ def _build_torch_mlp(spec, seed):
     )
 
 
+def _sklearn_version() -> tuple[int, int]:
+    try:
+        from sklearn import __version__ as _v
+        nums = [int(x) for x in re.findall(r"\d+", _v)[:2]]
+    except Exception:
+        return (0, 0)
+    if not nums:
+        return (0, 0)
+    return (nums[0], nums[1] if len(nums) > 1 else 0)
+
+
+_SK_VER = _sklearn_version()
+_VERSION_NOTE_DONE: set[str] = set()
+
+
+def _params_for_version(cls, params: dict) -> dict:
+    """按 sklearn 版本把参数名换成该类当前接受的写法。
+
+    1.10 起 LogisticRegression 的 C 被 alpha 取代（官方说明 alpha=1/C 等价），
+    旧写法先抛 FutureWarning，1.14 会直接报错——别人装新版跑同一份 spec 就会踩。
+    老版本没有 alpha，硬塞 alpha 又是 TypeError，所以按版本 + 类实际参数决定。
+    """
+    if "C" not in params or _SK_VER < (1, 10):
+        return params
+    try:
+        names = cls().get_params()
+    except Exception:
+        return params
+    if "alpha" not in names:
+        return params
+    out = dict(params)
+    try:
+        out["alpha"] = 1.0 / float(out.pop("C"))
+    except Exception:
+        return params
+    if cls.__name__ not in _VERSION_NOTE_DONE:
+        _VERSION_NOTE_DONE.add(cls.__name__)
+        print(f"[分析] {cls.__name__}: sklearn {_SK_VER[0]}.{_SK_VER[1]} 已用 alpha 取代 C，"
+              f"按 alpha=1/C 换算（数值等价）")
+    return out
+
+
 def build_estimator(spec, seed: int):
     """返回一个 sklearn 兼容的估计器（来源零硬编码：sklearn / xgboost / lightgbm / torch 均可）。
 
@@ -1161,7 +1212,7 @@ def build_estimator(spec, seed: int):
                     for x in v
                 ]
         try:
-            return cls(**params)
+            return cls(**_params_for_version(cls, params))
         except Exception:
             return None
     return None
@@ -1789,6 +1840,7 @@ def run_analysis(spec: dict, out_path: Path) -> dict:
 
     数据集与方法全部从 spec 解析，引擎对具体数据集/方法零硬编码。
     """
+    print(f"[分析] {_WARN_NOTE}")
     # 关联规则挖掘：独立分支（非监督、非候选方法对比），直接走专用流水线，
     # 不进入下面的候选方法/预处理/主循环逻辑。
     _decl_task = spec.get("task_type") or (spec.get("data") or {}).get("task_type")
@@ -2958,7 +3010,11 @@ def _build_hypothesis_evidence(spec, seed_metrics, seed_train_metrics, feat_name
                         allv.append(float(r2_score(y_te, est.predict(Xte))))
                         if coef_ref is None:
                             coef_ref = np.argsort(-np.abs(np.asarray(est.coef_).ravel()))[:topk]
-                        est_t = base.__class__(**base.get_params()).fit(Xtr[:, coef_ref], y_tr)
+                        # get_params() 会把已弃用的参数以字符串哨兵 'deprecated' 带出来，
+                        # 原样回传给构造函数等于显式设置了一个非法值。剔除后再克隆。
+                        _keep = {k: v for k, v in base.get_params().items()
+                                 if not (isinstance(v, str) and v == "deprecated")}
+                        est_t = base.__class__(**_keep).fit(Xtr[:, coef_ref], y_tr)
                         topv.append(float(r2_score(y_te, est_t.predict(Xte[:, coef_ref]))))
                 else:
                     base = build_estimator(method_specs[lin_key], 42)
