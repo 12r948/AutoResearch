@@ -252,7 +252,7 @@ let sid = "", state = "new", taskId = "", outDir = "", pollTimer = null, curGoal
 
 const STATE_LABEL = {
   new:"未开始", collecting:"聊需求", planning:"整理计划",
-  awaiting:"待批准", running:"执行中", done:"已完成", failed:"执行失败"
+  awaiting:"待批准", running:"执行中", done:"已完成", failed:"执行失败", interrupted:"无法连接原任务"
 };
 function setState(s){
   state = s;
@@ -318,7 +318,7 @@ function renderPlan(r){
   card.className = "plancard";
   card.innerHTML = `
     <div class="planhead">
-      <b>待批准的研究计划</b>
+      <b>${r.readOnly ? '本次执行的研究计划' : '待批准的研究计划'}</b>
       <span class="hash">#${esc((r.sha256||"").slice(0,12))}</span>
       <span class="prov ${weak?'weak':''}">${PROV_LABEL[r.provenance] || esc(r.provenance||"—")}</span>
     </div>
@@ -329,8 +329,11 @@ function renderPlan(r){
       <button class="btn primary" id="approveBtn">批准并开跑</button>
     </div>`;
   $("#messages").append(card);
-  card.querySelector("#reviseBtn").onclick = () => revise(card);
-  card.querySelector("#approveBtn").onclick = () => approve(card);
+  if(r.readOnly){ card.querySelector('.planfoot').remove(); }
+  else {
+    card.querySelector("#reviseBtn").onclick = () => revise(card);
+    card.querySelector("#approveBtn").onclick = () => approve(card);
+  }
   scrollDown();
 }
 
@@ -385,9 +388,10 @@ async function start(){
   $("#startBtn").disabled = true;
   try{
     const r = await api("/api/session/new", {topic});
-    sid = r.id; setState(r.state);
+    sid = r.id; setState(r.state); rememberSession(sid);
     $("#hero").classList.add("hidden");
     $("#composerBar").classList.remove("hidden");
+    pushMsg('user', topic);
     pushMsg("assistant", r.greeting);
     refreshSessions();
   }catch(e){
@@ -458,6 +462,7 @@ async function approve(card){
     pushMsg("assistant", "已按批准的计划开始执行。右栏能看到实时轨迹。");
     $("#reviewBtn").disabled = true;
     poll();
+    refreshSessions();
     ensureGoal();
   }catch(e){
     alert("批准失败：" + e.message);
@@ -468,21 +473,27 @@ async function approve(card){
 /* ---------------- 轮询执行 ---------------- */
 function poll(){
   clearInterval(pollTimer);
-  const startedAt = Date.now();
-  pollTimer = setInterval(async () => {
+  const id = taskId;
+  let busy = false;
+  const tick = async () => {
+    if(busy) return;
+    busy = true;
     try{
-      const r = await api("/api/task?id=" + encodeURIComponent(taskId));
+      const r = await api("/api/task?id=" + encodeURIComponent(id));
+      if(taskId !== id) return;
+      const elapsed = r.started_at ? Math.max(0, Math.floor(Date.now()/1000-r.started_at)) : null;
       const logs = (r.log || []).slice(-60);
       // 流水线启动后要加载数据集、建检索式、打第一批文献接口，首批日志通常
       // 20–40 秒才出现。只写「等待日志」会让人以为卡死，所以把已等秒数报出来。
       $("#logBox").textContent = logs.length ? logs.join("\n")
-        : `（流水线已启动 ${Math.round((Date.now()-startedAt)/1000)} 秒，正在准备数据集与检索文献；`
-          + "首批日志通常 20–40 秒内出现）";
+        : r.status === 'running' ? `等待首批日志${elapsed === null ? '' : ' · 已运行 ' + elapsed + ' 秒'}`
+        : '暂无执行日志';
       $("#logBox").scrollTop = $("#logBox").scrollHeight;
       if(r.out_dir){ outDir = r.out_dir; refreshArtifacts(); }
       if(r.status !== "running"){
         clearInterval(pollTimer);
-        setState(r.status === "done" ? "done" : "failed");
+        setState(r.status === 'done' ? 'done' : r.status === 'failed' ? 'failed' : 'interrupted');
+        refreshSessions();
         $("#reviewBtn").disabled = !outDir;
         $("#openDirBtn").disabled = !outDir;
         const rc = (r.returncode === null || r.returncode === undefined) ? "" : `，退出码 ${r.returncode}`;
@@ -492,7 +503,10 @@ function poll(){
           : (`执行未正常结束（${r.status}${rc}${why}），看右栏轨迹最后一屏。`));
       }
     }catch(e){ /* 轮询失败不打断，下一轮再来 */ }
-  }, 2500);
+    finally { busy = false; }
+  };
+  pollTimer = setInterval(tick, 2500);
+  tick();
 }
 
 async function runReview(){
@@ -530,19 +544,67 @@ async function refreshArtifacts(){
   }catch(e){ /* 忽略 */ }
 }
 
+const SESSION_KEY = 'ar.collab.activeSession';
+function rememberSession(id){
+  try { sessionStorage.setItem(SESSION_KEY, id); } catch(e) {}
+  history.replaceState(null, '', id ? '/collab?session=' + encodeURIComponent(id) : '/collab?new=1');
+}
+async function restoreSession(id){
+  sid = id;
+  try {
+    const r = await api('/api/session/status?id=' + encodeURIComponent(id));
+    if(sid !== id) return;
+    rememberSession(id);
+    setState(r.state);
+    $('#hero').classList.add('hidden');
+    $('#composerBar').classList.toggle('hidden', r.state !== 'collecting');
+    if(r.topic) pushMsg('user', r.topic);
+    for(const m of r.messages || []){
+      let text = m.content;
+      if(m.role === 'assistant'){
+        try { const reply = JSON.parse(text); text = reply.summary || reply.question || text; } catch(e) {}
+      }
+      if(text) pushMsg(m.role, text);
+    }
+    if(r.state === 'planning'){
+      const btn = document.createElement('button');
+      btn.className = 'btn primary';
+      btn.textContent = '继续生成计划';
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { await makePlan(); if(state === 'awaiting') btn.remove(); }
+        catch(e) { pushMsg('assistant', '生成计划失败：' + e.message); }
+        finally { btn.disabled = false; }
+      };
+      $('#messages').append(btn);
+    }
+    else if(r.plan_sha256) renderPlan({...r, sha256:r.plan_sha256, readOnly:r.state !== 'awaiting'});
+    outDir = r.out_dir || '';
+    if(outDir){
+      $('#openDirBtn').disabled = false;
+      $('#reviewBtn').disabled = r.state === 'running';
+      refreshArtifacts();
+    }
+    if(r.task_id){ taskId = r.task_id; poll(); }
+    else if(r.state === 'interrupted') pushMsg('assistant', '原任务已不在运行记录中。对话和计划仍可查看，已有产物请看右栏。');
+  } catch(e) {
+    $('#llmHint').textContent = '会话无法打开：' + e.message;
+  } finally { refreshSessions(); }
+}
+
 async function refreshSessions(){
   try{
     const r = await api("/api/session/list");
     const list = r.sessions || [];
-    if(!list.length) return;
-    $("#sessList").innerHTML = list.slice(0, 12).map(s => {
+    if(!list.length){ $('#sessList').innerHTML = '<div class="empty">还没有会话</div>'; return; }
+    $("#sessList").innerHTML = list.map(s => {
       const on = s.id === sid ? " on" : "";
       return `<button class="sess${on}" data-id="${esc(s.id)}">
         <b>${esc(s.topic || "（未命名）")}</b>
         <span>${esc(STATE_LABEL[s.state] || s.state)} · ${esc((s.updated||"").slice(5,16))}</span></button>`;
     }).join("");
     $("#sessList").querySelectorAll(".sess").forEach(el => {
-      el.onclick = () => { location.reload(); };
+      el.onclick = () => { location.href = '/collab?session=' + encodeURIComponent(el.dataset.id); };
     });
   }catch(e){ /* 忽略 */ }
 }
@@ -572,7 +634,9 @@ $("#startBtn").onclick = start;
 $("#sendBtn").onclick = send;
 $("#reviewBtn").onclick = runReview;
 $("#openDirBtn").onclick = () => { if(outDir) window.open("/api/open?dir=" + encodeURIComponent(outDir), "_blank"); };
-$("#newBtn").onclick = () => location.reload();
+$("#newBtn").onclick = () => { location.href = '/collab?new=1'; };
+window.addEventListener('pageshow', () => refreshSessions());
+document.addEventListener('visibilitychange', () => { if(!document.hidden) refreshSessions(); });
 $("#topicInput").addEventListener("keydown", e => { if(e.key === "Enter") start(); });
 $("#chatInput").addEventListener("keydown", e => {
   if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
@@ -585,10 +649,16 @@ $("#chatInput").addEventListener("keydown", e => {
     if(!h.ok) $("#llmHint").textContent = "服务异常：" + (h.error || "");
   }catch(e){ $("#llmHint").textContent = "连不上后端服务。"; }
 })();
-refreshSessions();
+const params = new URLSearchParams(location.search);
+if(!params.has('demo')){
+  let active = params.get('session');
+  try { if(!active && !params.has('new')) active = sessionStorage.getItem(SESSION_KEY); } catch(e) {}
+  if(active) restoreSession(active);
+  else refreshSessions();
+}
 
 /* 演示模式：?demo=1 注入一组样例，用于检查卡片排版（不连后端） */
-if(new URLSearchParams(location.search).has("demo")){
+if(params.has("demo")){
   $("#hero").classList.add("hidden");
   $("#composerBar").classList.remove("hidden");
   setState("awaiting");

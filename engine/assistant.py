@@ -328,6 +328,7 @@ def send(sid: str, message: str) -> dict:
 
     dialog = _read(d / "dialog.json", {"messages": []})
     dialog["messages"].append({"role": "user", "content": message, "ts": _now()})
+    _write(d / "dialog.json", dialog)  # 切页时也能回看已提交的消息
 
     asked = _asked_rounds(dialog["messages"])       # 本轮之前已经问过几轮
     wants_plan = bool(_FORCE_RE.search(message))
@@ -543,6 +544,14 @@ def revise(sid: str, instruction: str) -> dict:
                      "没能让模型重写计划（" + err + "），意见已记下；你可以直接改 plan.md 后重新提交。")}
 
 
+def finish_run(sid: str, state: str, out_dir: str, error: str = "") -> None:
+    d = _dir(sid)
+    st = _read(d / "state.json", None)
+    if st and st.get("state") == "running":
+        st.update(state=state, out_dir=out_dir, run_error=error, updated=_now())
+        _write(d / "state.json", st)
+
+
 def status(sid: str) -> dict:
     d = _dir(sid)
     st = _read(d / "state.json", None)
@@ -553,6 +562,7 @@ def status(sid: str) -> dict:
     # 有计划文件就以落盘版本为准；state.draft 只是规划阶段的中间草稿。
     plan = (rec.get("plan") if rec else None) or (st.get("draft") or {})
     return {"id": sid, "state": st["state"], "updated": st.get("updated"),
+            "topic": st.get("topic", ""), "messages": dialog,
             "n_messages": len(dialog), "plan": plan,
             "provenance": rec.get("provenance", ""),
             "plan_sha256": rec.get("sha256", ""),

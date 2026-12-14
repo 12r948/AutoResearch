@@ -1134,7 +1134,23 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
   }
 
   /* ══════════════ 侧栏 ══════════════ */
+  let workbenchTasks = [];
+  async function loadTasks() {
+    try { workbenchTasks = (await api('/api/task/list')).tasks || []; renderSidebar(); } catch (e) {}
+  }
+  function openTask(id) {
+    newSession();
+    const row = workbenchTasks.find(t => t.id === id) || {};
+    S.taskId = id; S.running = true; S.status = 'running';
+    S.startedAt = row.started_at ? row.started_at * 1000 : 0;
+    S.topic = row.topic || '';
+    if (row.paper_type) S.runPaperType = row.paper_type;
+    setTitle(S.topic || '任务 ' + id);
+    history.replaceState(null, '', '?task=' + enc(id));
+    renderAll(); renderSidebar(); startPolling();
+  }
   async function loadRuns() {
+    loadTasks();
     try {
       const d = await api("/api/recent?limit=40");
       S.runs = mergeLocalRuns(d.runs || []);
@@ -1154,7 +1170,9 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
       String(r.name || "").toLowerCase().includes(term) ||
       String(paperTypeLabel(r.paper_type)).toLowerCase().includes(term));
 
-    if (!runs.length) {
+    const tasks = workbenchTasks.filter(t => !term || (t.topic || '').toLowerCase().includes(term));
+    const taskHtml = tasks.length ? `<div class="workspace-group"><div class="workspace-heading">本次服务的流水线任务</div>${tasks.map(t => `<div class="conversation-item${S.taskId === t.id ? ' active' : ''}" data-task="${esc(t.id)}" role="button" tabindex="0"><span class="conversation-name">${esc(t.topic || t.id)}</span><span class="conversation-time">${esc(({running:'运行中', done:'已完成', failed:'失败'})[t.status] || t.status)}</span></div>`).join('')}</div>` : '';
+    if (!runs.length && !tasks.length) {
       box.innerHTML = `<div class="side-hint">${S.runs.length ? "没有匹配的会话" : "还没有任何产物。<br>在下方输入研究主题，回车跑一次流水线。"}</div>`;
       return;
     }
@@ -1173,9 +1191,9 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
       </div>`;
     }).join("");
 
-    box.innerHTML = html || "";
+    box.innerHTML = taskHtml + html;
     $$(".conversation-item", box).forEach(el => {
-      const go = () => openRun(el.dataset.dir, el.dataset.title);
+      const go = () => el.dataset.task ? openTask(el.dataset.task) : openRun(el.dataset.dir, el.dataset.title);
       el.addEventListener("click", go);
       el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
     });
@@ -2122,6 +2140,8 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
       toast("没填 Key，网关与模型不会生效；本次仍用服务端 .env 的配置");
     }
 
+    const sequence = ++openSequence;
+    S.taskId = null;
     S.running = true;
     S.runPaperType = body.paper_type;
     showConversationView();
@@ -2145,14 +2165,17 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
       });
+      loadTasks();
+      if (sequence !== openSequence) return;
       S.taskId = res.task_id;
-      try { localStorage.setItem('ar.session.activeTask', JSON.stringify({id:S.taskId, topic:S.topic, paperType:S.paperType})); } catch (e) {}
+      try { localStorage.setItem('ar.session.activeTask', JSON.stringify({id:S.taskId, topic:S.topic, paperType:S.paperType, startedAt:S.startedAt})); } catch (e) {}
       $("#messageInput").value = "";
       // 把任务号写进地址栏：刷新页面还能接着看这次运行
       try { history.replaceState(null, "", "?task=" + encodeURIComponent(res.task_id)); } catch (e) { /* file:// 下不支持 */ }
       syncSendState();
       startPolling();
     } catch (e) {
+      if (sequence !== openSequence) return;
       S.running = false;
       S.failed = true;
       S.errorText = "启动失败：" + e.message;
@@ -2166,14 +2189,14 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
   /* 标签页标题兼作进度条：人在别的标签/别的窗口时，扫一眼就知道还在跑、跑了多久 */
   function tickTitle() {
     if (!S.running) return;
-    const sec = S.startedAt ? Math.floor((Date.now() - S.startedAt) / 1000) : 0;
+    if (!S.startedAt) return;
+    const sec = Math.max(0, Math.floor((Date.now() - S.startedAt) / 1000));
     const mm = String(Math.floor(sec / 60)).padStart(2, "0");
     const ss = String(sec % 60).padStart(2, "0");
     document.title = `⏳ ${mm}:${ss} · ${PT_LABEL[S.paperType] || "运行中"} · AutoResearch`;
   }
   function startPolling() {
     stopPolling();
-    if (!S.startedAt) S.startedAt = Date.now();
     S.timer = setInterval(poll, 1200);
     S.titleTimer = setInterval(tickTitle, 1000);
     tickTitle();
@@ -2251,6 +2274,10 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
       syncSendState();
       return;
     }
+    if (t.started_at) S.startedAt = t.started_at * 1000;
+    if (t.topic && S.topic !== t.topic) { S.topic = t.topic; setTitle(t.topic); }
+    if (t.paper_type) S.runPaperType = t.paper_type;
+    tickTitle();
     S.log = (t.log || []).map(redact);
     S.status = t.status || "";
     if (t.status === "running") {
@@ -2892,27 +2919,25 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
     // ?task=task_0003：刷新页面后接着看还在跑的任务，不用回到首页重开
     const dtask = _params.get("task");
     if (dtask) {
-      S.taskId = dtask;
-      S.running = true;
-      S.status = "starting";
-      setTitle("运行中 · " + dtask);
-      renderAll();
-      startPolling();
+      openTask(dtask);
     } else if (!S.taskId) {
       // 地址栏没带任务号时，用本机浏览器记住的任务恢复轮询。
       let active = null;
       try { active = JSON.parse(localStorage.getItem('ar.session.activeTask') || 'null'); } catch (e) {}
       if (active && active.id && !deep) {
-        S.taskId = active.id; S.topic = active.topic || ''; S.paperType = PT_ORDER.includes(active.paperType) ? active.paperType : S.paperType;
-        S.running = true; S.status = 'running'; setTitle(S.topic || '运行中'); renderAll(); startPolling();
+        openTask(active.id);
+        if (active.startedAt) S.startedAt = active.startedAt;
       }
     }
   }
 
   // 切回标签页立刻刷一次，不用等下一轮 1.2 秒轮询
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && S.taskId && S.running) poll();
+    if (document.hidden) return;
+    loadTasks();
+    if (S.taskId && S.running) poll();
   });
+  window.addEventListener('pageshow', e => { if (e.persisted) loadTasks(); });
 
   // file:// 打开时由页首跳转到现有服务的同源入口。
   window.__AR_BOOT = boot;

@@ -17,6 +17,8 @@ import re
 import subprocess
 import sys
 import threading
+import time
+import uuid
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,7 +36,6 @@ PORT = int(os.environ.get("PORT") or os.environ.get("WEB_PORT") or "5000")
 # 内存任务表：task_id -> {proc, log(list), status, out_dir, error}
 TASKS: dict[str, dict] = {}
 _lock = threading.Lock()
-_task_seq = 0
 
 # 可选内置数据集（sklearn）
 DATASETS = ["breast_cancer", "iris", "wine", "digits", "load_diabetes",
@@ -42,10 +43,24 @@ DATASETS = ["breast_cancer", "iris", "wine", "digits", "load_diabetes",
 
 
 def _next_id() -> str:
-    global _task_seq
+    return f"task_{uuid.uuid4().hex[:16]}"
+
+
+def _session_task(sid: str):
+    out = ROOT / "out" / "_sessions" / sid / "run"
     with _lock:
-        _task_seq += 1
-        return f"task_{_task_seq:04d}"
+        for tid, task in reversed(list(TASKS.items())):
+            if task.get("out_dir") == str(out):
+                return tid, task.get("status"), out.relative_to(ROOT).as_posix()
+    return None, None, out.relative_to(ROOT).as_posix()
+
+
+def _session_view(row: dict):
+    if row.get("state") not in ("running", "done", "failed"):
+        return row
+    tid, status, rel = _session_task(row["id"])
+    return {**row, "state": status or ("interrupted" if row["state"] == "running" else row["state"]),
+            "task_id": tid, "out_dir": rel if (ROOT / rel).is_dir() else ""}
 
 
 def run_pipeline(task_id: str, mode: str, topic: str, dataset: str, rounds: int,
@@ -151,6 +166,15 @@ def run_pipeline(task_id: str, mode: str, topic: str, dataset: str, rounds: int,
             TASKS[task_id]["status"] = "failed"
             TASKS[task_id]["error"] = str(e)
             TASKS[task_id]["log"].append(f"[server] 启动失败：{e}")
+    finally:
+        with _lock:
+            task = TASKS.get(task_id, {})
+            sid = task.get("session_id")
+            state = task.get("status")
+            error = str(task.get("error") or "")
+        if sid and state in ("done", "failed"):
+            from engine import assistant as AS
+            AS.finish_run(sid, state, out_dir.relative_to(ROOT).as_posix(), error)
 
 
 def build_result_payload(out_dir: Path) -> dict:
@@ -165,7 +189,8 @@ def build_result_payload(out_dir: Path) -> dict:
 def _recent_runs(limit: int = 9) -> list[dict]:
     """扫描工程根下的产物的最新动态，供网页「最近产物」一键打开。"""
     cands: list[tuple[float, Path, Path]] = []
-    roots = [p for p in ROOT.glob("out_*") if p.is_dir()]
+    roots = [p for p in ROOT.glob("out_*") if p.is_dir() and p.name != "out_web"]
+    roots += [p for p in (ROOT / "out_web").glob("task_*") if p.is_dir()]
     demo = ROOT / "demo_results"
     if demo.is_dir():
         roots += [p for p in demo.glob("*") if p.is_dir()]
@@ -374,11 +399,17 @@ class Handler(BaseHTTPRequestHandler):
         # 协作会话：查看状态 / 列出会话 / 读计划正文
         if path == "/api/session/list":
             from engine import assistant as AS
-            self._json({"sessions": AS.list_sessions()})
+            rows = sorted(AS.list_sessions(), key=lambda row: row.get("updated", ""), reverse=True)
+            self._json({"sessions": [_session_view(row) for row in rows]})
             return
         if path == "/api/session/status" and "id" in qs:
             from engine import assistant as AS
-            self._json(AS.status(qs["id"][0]))
+            sid = qs["id"][0]
+            if not re.fullmatch(r"s[a-f0-9]{10}", sid):
+                self._json({"error": "会话 ID 不合法"}, 400)
+                return
+            row = _session_view(AS.status(sid))
+            self._json(row, 404 if row.get("error") else 200)
             return
         if path == "/api/session/plan" and "id" in qs:
             from engine import assistant as AS
@@ -449,6 +480,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"datasets": DATASETS})
             return
 
+        if path == "/api/task/list":
+            with _lock:
+                rows = [{"id": tid, **{k: t.get(k) for k in ("status", "topic", "paper_type", "started_at")}}
+                        for tid, t in reversed(list(TASKS.items())) if t.get("source") == "workbench"]
+            self._json({"tasks": rows})
+            return
+
         if path == "/api/task" and "id" in qs:
             tid = qs["id"][0]
             with _lock:
@@ -456,6 +494,9 @@ class Handler(BaseHTTPRequestHandler):
                 log = t.get("log", [])[-200:]
                 payload = {
                     "status": t.get("status"),
+                    "started_at": t.get("started_at"),
+                    "topic": t.get("topic"),
+                    "paper_type": t.get("paper_type"),
                     "log": log,
                     "out_dir": t.get("out_dir"),
                     "error": t.get("error"),
@@ -639,7 +680,8 @@ class Handler(BaseHTTPRequestHandler):
             tid = _next_id()
             out = ROOT / "out" / "_sessions" / sid / "run"
             with _lock:
-                TASKS[tid] = {"status": "running", "log": [], "out_dir": str(out), "proc": None}
+                TASKS[tid] = {"status": "running", "log": [], "out_dir": str(out), "proc": None,
+                              "started_at": time.time(), "source": "collab", "session_id": sid}
             # 会话目录不在 _safe_dir 白名单里，run_pipeline 直接收 Path，可绕过该校验
             provider = {}
             try:
@@ -785,11 +827,14 @@ class Handler(BaseHTTPRequestHandler):
             log_head += f" | 数据集={dataset or '自动'}"
         with _lock:
             TASKS[tid] = {"status": "running", "log": [log_head],
-                          "out_dir": str(out_dir), "proc": None}
+                          "out_dir": str(out_dir), "proc": None, "source": "workbench",
+                          "topic": topic, "paper_type": paper_type, "started_at": time.time()}
             # 只保留最近 60 个已结束任务，防止长驻进程内存无限增长
             if len(TASKS) > 60:
-                for k in sorted(TASKS)[: len(TASKS) - 60]:
-                    if TASKS.get(k, {}).get("status") != "running":
+                for k in list(TASKS):
+                    if len(TASKS) <= 60:
+                        break
+                    if TASKS[k].get("status") != "running":
                         TASKS.pop(k, None)
         threading.Thread(
             target=run_pipeline,
