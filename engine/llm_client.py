@@ -437,7 +437,7 @@ def _reasoning_tokens(r) -> int:
 
 def chat_text(prompt: str, system: str | None = None,
               temperature: float = 0.3, max_tokens: int = 1500,
-              timeout: int = 90) -> str:
+              timeout: int = 90, max_out: int | None = None) -> str:
     """调用网关返回纯文本。失败抛异常，由调用方决定兜底。
 
     这里必须区分「模型不想说」和「模型没说出口」：思考型模型（deepseek-v4 系列等）
@@ -456,6 +456,10 @@ def chat_text(prompt: str, system: str | None = None,
     messages.append({"role": "user", "content": prompt})
 
     budget = max(256, int(max_tokens))
+    # 放大上限：默认给到端点天花板（写长文要那么多），但调用方有墙上时间预算时
+    # 必须能自己封顶——否则一次「输出被截断」就能把预算从 2600 一路滚到 32768，
+    # 对应的 socket 等待也会滚到十二分钟，整段流程卡死在这一批上。
+    cap = min(_OUT_CAP, int(max_out)) if max_out else _OUT_CAP
     for attempt in range(5):
         # 大预算意味着长生成，socket 超时也得跟着放宽，否则会在写到一半时被我们自己掐断。
         wait = max(timeout, int(budget / 48) + 60)
@@ -468,8 +472,8 @@ def chat_text(prompt: str, system: str | None = None,
         reason = choice.finish_reason
         # finish_reason=length 说明这段输出被预算砍断了——不管正文是空的（思考吃光）
         # 还是只剩半截，都不算合格产出：半截章节比没有章节更难发现。
-        if reason == "length" and budget < _OUT_CAP and attempt < 4:
-            nxt = min(_OUT_CAP, budget * 2)
+        if reason == "length" and budget < cap and attempt < 4:
+            nxt = min(cap, budget * 2)
             print(f"[LLM] 输出被截断（思考 {used} tokens、正文 {len(text)} 字，"
                   f"预算 {budget}→{nxt}），放大后重试")
             budget = nxt
@@ -479,14 +483,15 @@ def chat_text(prompt: str, system: str | None = None,
         raise RuntimeError(
             f"LLM 返回空正文：finish_reason={reason}，思考 {used} tokens，"
             f"max_tokens={budget}。"
-            + ("预算已达该端点天花板，请缩短要求或拆小任务。" if budget >= _OUT_CAP else "")
+            + ("预算已达该端点天花板，请缩短要求或拆小任务。" if budget >= cap else "")
         )
     raise RuntimeError("LLM 返回空正文：重试后仍无内容")  # pragma: no cover
 
 
 def chat_json(prompt: str, system: str | None = None,
               temperature: float = 0.3, max_tokens: int = 2500,
-              timeout: int = 120, strict: bool = False) -> dict:
+              timeout: int = 120, strict: bool = False,
+              max_out: int | None = None) -> dict:
     """调用网关并尽力解析 JSON。解析失败返回 {}（调用方兜底）。
 
     strict=True 时，空正文（思考吃光预算/模型拒答）不再折叠成 {}，
@@ -495,7 +500,7 @@ def chat_json(prompt: str, system: str | None = None,
     """
     try:
         text = chat_text(prompt, system=system, temperature=temperature,
-                         max_tokens=max_tokens, timeout=timeout)
+                         max_tokens=max_tokens, timeout=timeout, max_out=max_out)
     except RuntimeError:
         if strict:
             raise
@@ -518,14 +523,16 @@ def chat_json(prompt: str, system: str | None = None,
         except Exception as e:
             opened, closed = blob.count("{"), blob.count("}")
             truncated = opened != closed
-            if truncated and budget < _OUT_CAP and attempt < 2:
-                nxt = min(_OUT_CAP, max(budget * 2, 8192))
+            _cap = min(_OUT_CAP, int(max_out)) if max_out else _OUT_CAP
+            if truncated and budget < _cap and attempt < 2:
+                nxt = min(_cap, max(budget * 2, 8192))
                 print(f"[llm_client] JSON 未闭合（{opened} 开 / {closed} 闭，"
                       f"输出 {len(text)} 字符），预算 {budget}→{nxt} 重跑")
                 budget = nxt
                 try:
                     text = chat_text(prompt, system=system, temperature=temperature,
-                                     max_tokens=budget, timeout=max(timeout, int(budget / 48) + 60))
+                                     max_tokens=budget, timeout=max(timeout, int(budget / 48) + 60),
+                                     max_out=max_out)
                 except RuntimeError:
                     if strict:
                         raise

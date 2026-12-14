@@ -134,6 +134,31 @@ _SOURCE_DEFAULT = "crossref,arxiv,s2,openalex,europepmc,local"
 # 只剩几秒还去发，等于把预算往后拖一整轮超时。
 _MIN_REMAIN_SEC = 5.0
 
+# 逐篇阅读开一批的心理下限：低于这个剩余时间就收手，不再发新的模型调用。
+_MIN_READ_SEC = 25.0
+
+
+def _split_budget(budget_sec: float, now: float | None = None) -> tuple[float, float]:
+    """把检索阶段的总预算切成「抓取截止」与「阅读截止」两个时间点。
+
+    这两段以前共用一个 deadline，结果是抓取先到点就把预算吃干：慢源超时、重试、
+    多条检索式一叠加，`_lm_read_screen` 进门第一句就 break，模型一次摘要都没读，
+    整池文献退回关键词判断——文献质量归零，而日志里只留下「检索完成」。
+    阅读是唯一能把「关键词命中」升级成「读过摘要」的环节，必须给它一段独占预算，
+    抓取到点就让路，不能让它捡剩饭。
+    """
+    now = time.time() if now is None else now
+    total = max(30.0, float(budget_sec))
+    # 阅读拿 55%：抓取实测 6 条检索式 × 6 源约 40–60s，给它四成绰绰有余；
+    # 阅读是逐批调模型，思考 token 一多单批就要 1–2 分钟，省这一段没有意义。
+    reserve = min(300.0, max(60.0, total * 0.55))
+    return now + max(30.0, total - reserve), now + total
+
+
+# 入选补读的专属配额：⑤-d 要读的是「已经决定写进正文、但还没读过」的文献，
+# 这是整段阅读里最不能省的一次调用，必须从候选池阅读里先扣出来。
+_CHOSEN_RESERVE_SEC = 90.0
+
 
 def enabled_sources() -> list[str]:
     """可用数据源：env LIT_SOURCES 覆盖；默认六源全开，单源挂了自动降权。"""
@@ -293,9 +318,20 @@ def _lm_read_screen(topic: str, pool: list[dict], out_dir: Path,
     todo = [p for p in ordered if p.get("id") and p["id"] not in cache]
     calls = 0
     failed = 0
+    slowest = 0.0          # 已完成的单批最长耗时，用来判断「现在开一批还赶不赶得上」
+    if not todo:
+        print(f"[GatherAgent] 逐篇阅读：缓存已覆盖 {len(cache)} 篇，无需再调模型")
+        return cache
     while todo and calls < max_calls:
-        if deadline and time.time() > deadline:
-            print("[GatherAgent] 已到时间预算，停止逐篇阅读（未读的退回关键词判断）")
+        _left = (deadline - time.time()) if deadline else float("inf")
+        # 剩余时间连一批都读不完就别开：一次调用最坏要 90s（推理模型的思考时间），
+        # 只剩十几秒还发出去，只会把总时长拖过预算，一篇也读不回来。
+        # 有实测耗时后按实测的 1.2 倍要时间，比拍一个固定下限更贴近真实代价。
+        _need = max(_MIN_READ_SEC, slowest * 1.2)
+        if _left < _need:
+            print(f"[GatherAgent] 阅读预算只剩 {max(0, _left):.0f}s（单批实测最长 {slowest:.0f}s），"
+                  f"停止逐篇阅读；已读 {len(cache)} 篇，其余 {len(todo)} 篇退回关键词判断"
+                  f"（G07 会如实标注）")
             break
         chunk, todo = todo[:batch], todo[batch:]
         items = [{
@@ -316,12 +352,22 @@ def _lm_read_screen(topic: str, pool: list[dict], out_dir: Path,
             '  "usable_in"：能用在论文哪一节，只能是 相关工作 / 方法 / 实验对比 / 引言 / 无；\n'
             '  "why"：判断依据，≤25 个汉字。\n'
             "硬约束：只依据给出的标题与摘要，不得臆测；摘要为空且标题不足以判断时 relation=未知。\n"
+            "输出硬约束：单行 JSON，不加缩进、不加空行、不写任何解释或前后语；"
+            "what ≤ 30 字，why ≤ 15 字；篇数与输入篇数严格一致，不得合并、不得补推。\n"
             '只输出 JSON：{"verdicts":[{"id":"...","what":"...","relation":"直接可比",'
             '"usable_in":"相关工作","why":"..."}]}'
         )
         try:
+            # 单次调用不超过剩余预算：预算紧时宁可这次读得糙，也不把整段用光。
+            _to = int(max(_MIN_READ_SEC, min(120.0, _left)))
+            _t_call = time.time()
             out = LLM.chat_json(prompt + "\n\n候选文献：\n" + json.dumps(items, ensure_ascii=False),
-                                system=LLM.FACT_FIRST_SYSTEM, temperature=0.2, max_tokens=2400)
+                                system=LLM.FACT_FIRST_SYSTEM, temperature=0.2,
+                                max_tokens=2400, timeout=_to,
+                                # 输出上限封顶：不封的话「截断→放大预算→重试」能把
+                                # 一次调用滚到 32768 tokens、十分钟以上。
+                                max_out=4800)
+            slowest = max(slowest, time.time() - _t_call)
             calls += 1
         except Exception as e:  # noqa: BLE001
             failed += 1
@@ -409,7 +455,10 @@ def _lm_filter(topic: str, pool: list[dict]) -> dict:
     try:
         out = LLM.chat_json(
             prompt + "\n\n候选文献：\n" + json.dumps(items, ensure_ascii=False),
-            system=LLM.FACT_FIRST_SYSTEM, temperature=0.3, max_tokens=2600)
+            system=LLM.FACT_FIRST_SYSTEM, temperature=0.3, max_tokens=2600,
+            # 语义筛选是「性价比最差」的一次调用：判错了只是排序加分少一点，
+            # 不值得为它把输出预算滚到三万 token、把整段流程拖成十分钟。
+            timeout=120, max_out=5200)
     except Exception as e:  # noqa: BLE001
         print(f"[GatherAgent] LM 筛选失败，转规则兜底：{e}")
         return {"keep_ids": None, "role_map": {}, "gaps": [], "missing_queries": []}
@@ -462,7 +511,8 @@ def _add_gists(topic: str, papers: list[dict], max_papers: int = 40) -> int:
     )
     try:
         out = LLM.chat_json(prompt + "\n\n文献：\n" + json.dumps(items, ensure_ascii=False),
-                            system=LLM.FACT_FIRST_SYSTEM, temperature=0.2, max_tokens=2000)
+                            system=LLM.FACT_FIRST_SYSTEM, temperature=0.2, max_tokens=2000,
+                            timeout=90, max_out=4000)
     except Exception as e:  # noqa: BLE001
         print(f"[GatherAgent] 文献概要生成失败，正文退回「标题+出处」：{e}")
         return 0
@@ -495,7 +545,9 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
     out_dir.mkdir(parents=True, exist_ok=True)
     method_cn = method_cn or []
     lm_driven = LLM.available()
-    _deadline = time.time() + max(30.0, float(budget_sec))
+    _deadline, _read_deadline = _split_budget(budget_sec)
+    print(f"[GatherAgent] 预算切分：抓取至 +{max(0, _deadline - time.time()):.0f}s，"
+          f"阅读至 +{max(0, _read_deadline - time.time()):.0f}s（总预算 {budget_sec:.0f}s）")
 
     # ① 检索式
     if lm_driven:
@@ -556,11 +608,17 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
         "rounds": 1,
     }
 
-    # ③-a LM 逐篇阅读：让模型读摘要判断「做了什么 / 能不能用」，而不是关键词命中
+    # ③-a LM 逐篇阅读：让模型读摘要判断「做了什么 / 能不能用」，而不是关键词命中。
+    # 读多少篇有讲究：只读最终可能入选的那一档，多读的部分必然被精选丢掉，等于白烧时间；
+    # 批大小压到 8 是为了不触发「输出被截断→放大 token 预算→重试」的连锁，
+    # 实测 12 篇一批时模型思考就能吃掉 2400 token，一次调用被拖到 4 分钟。
+    _read_cap = min(72, max(24, int(top_n) + 15))
+    _pool_read_deadline = _read_deadline - _CHOSEN_RESERVE_SEC
     _screen: dict = {}
     if lm_driven:
         try:
-            _screen = _lm_read_screen(topic, pool, out_dir, deadline=_deadline)
+            _screen = _lm_read_screen(topic, pool, out_dir, deadline=_pool_read_deadline,
+                                      max_papers=_read_cap, batch=8)
             _n_applied = _apply_screen(pool, _screen) if _screen else 0
             if _n_applied:
                 _rel = {}
@@ -601,7 +659,7 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
                 if lm_driven:
                     try:
                         _sc2 = _lm_read_screen(topic, added, out_dir,
-                                               deadline=_deadline, max_calls=2)
+                                               deadline=_read_deadline, max_calls=2)
                         if _sc2:
                             _screen.update(_sc2)
                             _n2 = _apply_screen(added, _sc2)
@@ -655,14 +713,18 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
         else:
             _wide = [f"{task_type} tabular data benchmark"]
         try:
-            _extra = _fetch_pool(_wide[:3], per_query=40, deadline=_deadline)
+            # 扩面发生在阅读之后，抓取段的 deadline 早过了。再沿用 _deadline 就是必然空跑：
+            # 日志只会打一句「已达检索时间预算，已抓 0 条候选」，覆盖不足的问题一点没解。
+            # 因此给它一段独立的小窗口（25s 上限），固定从阅读剩余时间里切，并且不许越过阅读截止。
+            _widen_deadline = min(time.time() + 25.0, _read_deadline)
+            _extra = _fetch_pool(_wide[:3], per_query=40, deadline=_widen_deadline)
             _known = {p.get("id") or p.get("url") for p in pool}
             _added = [p for p in _extra if (p.get("id") or p.get("url")) not in _known]
             if _added:
                 if lm_driven:
                     try:
                         _sc3 = _lm_read_screen(topic, _added, out_dir,
-                                               deadline=_deadline, max_calls=2)
+                                               deadline=_read_deadline, max_calls=2, batch=8)
                         if _sc3:
                             _screen.update(_sc3)
                             _apply_screen(_added, _sc3)
@@ -704,8 +766,8 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
         if _todo:
             try:
                 _sc4 = _lm_read_screen(topic, _todo[:24], out_dir,
-                                       deadline=_deadline + 60,
-                                       max_papers=24, batch=12, max_calls=2)
+                                       deadline=_read_deadline + 60,
+                                       max_papers=24, batch=8, max_calls=3)
                 if _sc4:
                     _screen.update(_sc4)
                     _n4 = _apply_screen(_todo[:24], _sc4)
@@ -756,11 +818,16 @@ def run(topic: str, task_type: str = "classification", method_cn: list[str] | No
     cand_path = out_dir / "02_literature_candidates.json"
     report_path = out_dir / "0x_search_report.json"
     papers_path.write_text(json.dumps({"papers": chosen}, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 候选池也要留判断来源：只写 id/title 等于把「这篇是读过还是关键词命中」
+    # 一起丢掉，事后想核「为什么选它」只能重跑。
     cand_path.write_text(json.dumps(
         [{"id": c.get("id"), "title": c.get("title"), "venue": c.get("venue"),
           "year": c.get("year"), "source": c.get("source"),
           "quality_score": c.get("quality_score"), "url": c.get("url"),
-          "role": c.get("role")} for c in pool], ensure_ascii=False, indent=2), encoding="utf-8")
+          "role": c.get("role"), "confidence": c.get("confidence"),
+          "llm_relation": c.get("llm_relation"), "llm_what": c.get("llm_what"),
+          "llm_usable_in": c.get("llm_usable_in"), "llm_fit": c.get("llm_fit")}
+         for c in pool], ensure_ascii=False, indent=2), encoding="utf-8")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if _plan is not None:
