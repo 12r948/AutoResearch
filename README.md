@@ -55,9 +55,28 @@ WEB_HOST=127.0.0.1 WEB_PORT=5077 python web/app.py    # 本机换端口
   中途失败会停在出错阶段并把原因留在日志里。
 - 服务端只读工程根内的产物目录（`_safe_dir`），`/api/file` 也做了路径越权拦截。
 
+## 跑不起来先看这两件事
+
+**「模型不可用」不等于网关挂了。** 最常见的两个假故障，按顺序排查，别一上来就怀疑网络：
+
+1. **依赖没装**。`engine/llm_client._client_or_none()` 里 `import openai` 失败会被
+   `except ImportError` 静默吞掉并返回 `None`，于是 `available()` 永远 False；
+   同理实验引擎缺 `numpy` 会直接崩，而错误只在 `result["errors"]` 里，表面看起来
+   只是「论文像模板骨架」。`doctor` 现在第一步就打依赖体检：
+   ```bash
+   pip install -r requirements.txt
+   python auto_research.py doctor      # 第一段「运行依赖」全 OK 再往下看
+   ```
+2. **Key 和端点不匹配**。中转站的 Key 打厂商官方地址（或反之）报
+   `authentication_error: invalid api key`，这是凭证问题不是代码问题。
+   中转站只认它自己的域名；模型名以 `/v1/models` 实际返回为准
+   （实验室在用的 ZeoAPI 只有 `deepseek-v4-flash` / `deepseek-v4-pro`）。
+
+确认这两项没问题，再往下按网关故障处理。
+
 ## 模型网关挂了怎么办
 
-`doctor` 报「模型不可用」、写作退回模板骨架、闸门 G03 判不可交付，都属于**同一个外部故障**：
+`doctor` 报「模型不可用」、写作退回模板骨架、闸门 G03 判不可交付，可能来自**外部故障**：
 网关上游没响应。先确认是谁的锅（不要猜）：
 
 ```bash
