@@ -7,7 +7,7 @@
   放：代码、公开数据集、全部文档、四篇已过 G04 的论文（含 Word 与图）、
       一键启动脚本、.env.example、使用说明。
   不放：.git/、out_*/、.env、*.log、*.pyc、__pycache__/、corpus/、
-      memory/data/、demo_results/、dist/、任何 .zip。
+      memory/data/、demo_results/、dist/、任何 .zip、scripts/ 下的一次性补丁脚本。
 
 用法：  python scripts/make_share_package.py
 输出：  dist/AutoResearch_share_<日期>.zip
@@ -26,12 +26,23 @@ SKIP_DIRS = {
     ".git", ".github", "__pycache__", ".pytest_cache", ".workbuddy",
     "corpus", "demo_results", "dist", "venv", ".venv", "env",
     "node_modules", ".idea", ".vscode",
+    # out/ 是默认运行输出目录（_sessions/_goals/_budget_check），跑过就会堆几千个文件；
+    # plots/ 是某次运行落在仓库根的图。两者都是残渣，运行时自己会重建。
+    "out", "plots",
 }
 # memory/store.py 被四个子代理 import，必须进包；只排掉本地台账与缓存数据
 SKIP_REL_PARTS = {("memory", "data")}
-SKIP_REL_FILES = {"memory/feedback.jsonl", "memory/lit_usage.json"}
+SKIP_REL_FILES = {"memory/feedback.jsonl", "memory/lit_usage.json",
+                  "memory/lit_preferences.json"}
 SKIP_FILE_SUFFIX = {".log", ".pyc", ".pyo", ".zip", ".bak", ".tmp"}
 SKIP_FILE_NAMES = {".env", ".DS_Store", "Thumbs.db"}
+# 一次性补丁脚本：改的是某一次 out_* 产物的正文（搬章节、收紧转述、按评审清单逐条修），
+# 脱离那份产物就没有意义，收进包里只会让人以为工程真有几个叫 v10 的正规环节。
+SKIP_SCRIPT_PATCHES = {
+    "scripts/apply_review_v10.py",
+    "scripts/restructure_ch2_v10.py",
+    "scripts/tighten_lit_v10.py",
+}
 
 # 四篇示例成果：三种「菜单外」后端各一篇 + 一道真实本科毕设选题的完整跑批
 EXAMPLES = {
@@ -139,6 +150,8 @@ def build() -> Path:
             if len(rel.parts) >= 2 and (rel.parts[0], rel.parts[1]) in SKIP_REL_PARTS:
                 continue
             if rel.as_posix() in SKIP_REL_FILES:
+                continue
+            if rel.as_posix() in SKIP_SCRIPT_PATCHES:
                 continue
             if rel.parts and rel.parts[0].startswith("out_"):
                 continue
