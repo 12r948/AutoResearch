@@ -203,6 +203,20 @@ def mark_delivery(out_dir, llm_written=None) -> dict:
     return status
 
 
+def _max_write_rounds() -> int:
+    """写作-评审闭环的轮数上限（默认 2，env WRITE_ROUNDS 可改）。
+
+    一轮「写作 + LLM 评审」实测 15 分钟左右，两轮就是半小时。演示、试跑、
+    或者网关慢的时候等不起，用 WRITE_ROUNDS=1 只写一轮；默认仍保留 2 轮，
+    因为第二轮的评审意见确实能把「第几轮分更高」这个坑暴露出来。
+    """
+    try:
+        n = int(os.environ.get("WRITE_ROUNDS") or 2)
+    except Exception:
+        n = 2
+    return max(1, min(3, n))
+
+
 def run_task(spec: dict, out_dir, make_paper: bool = True, mode: str = "general",
              force: bool = False) -> dict:
     """程序化 API：给定 spec，端到端产出分析 + 论文。
@@ -464,7 +478,9 @@ def run_task(spec: dict, out_dir, make_paper: bool = True, mode: str = "general"
                 except Exception:
                     pass
 
-            _MAX_ROUNDS = 2
+            _MAX_ROUNDS = _max_write_rounds()
+            print(f"[写作] 轮次上限 {_MAX_ROUNDS} 轮（WRITE_ROUNDS 可调；"
+                  f"一轮写作+评审约 15 分钟，赶时间就设 1）")
             _verdict = None
             _best = None
             _rounds = []

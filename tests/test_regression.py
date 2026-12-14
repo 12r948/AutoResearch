@@ -2135,6 +2135,38 @@ class TestReadBudget(unittest.TestCase):
         self.assertLessEqual(seen["timeout"], 40, f"超时 {seen['timeout']}s 超出剩余预算")
 
 
+class TestWriteRoundsKnob(unittest.TestCase):
+    """写作轮次可由 WRITE_ROUNDS 调。
+
+    一轮「写作 + LLM 评审」实测约 15 分钟，两轮就是半小时。演示或试跑时
+    需要能把它压到一轮，否则整场都在等；默认仍保留两轮。
+    """
+
+    def test_default_is_two(self):
+        import os
+        import auto_research as AR
+        old = os.environ.pop("WRITE_ROUNDS", None)
+        try:
+            self.assertEqual(AR._max_write_rounds(), 2)
+        finally:
+            if old is not None:
+                os.environ["WRITE_ROUNDS"] = old
+
+    def test_env_overrides_and_clamps(self):
+        import os
+        import auto_research as AR
+        old = os.environ.get("WRITE_ROUNDS")
+        try:
+            for raw, want in (("1", 1), ("3", 3), ("9", 3), ("0", 1), ("abc", 2)):
+                os.environ["WRITE_ROUNDS"] = raw
+                self.assertEqual(AR._max_write_rounds(), want, f"WRITE_ROUNDS={raw}")
+        finally:
+            if old is None:
+                os.environ.pop("WRITE_ROUNDS", None)
+            else:
+                os.environ["WRITE_ROUNDS"] = old
+
+
 class TestSklearnParamCompat(unittest.TestCase):
     """跨 sklearn 版本的参数名适配。
 
