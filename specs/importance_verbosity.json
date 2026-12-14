@@ -1,0 +1,38 @@
+{
+  "id": "importance-verbosity",
+  "direction": "特征重要性的口径依赖：同一份数据上五种回归模型给出的排序能否互相印证",
+  "research_question": "同一份数据、同一组特征，线性模型的标准化系数绝对值与树模型的不纯度下降给出的是同一个『重要性』吗？若两者排序不一致，『哪个区位因素最重要』这一结论还能否独立于方法选择而成立？",
+  "hypothesis_statement": "特征重要性是方法依赖的量，不是数据的固有属性：线性模型与树模型对同一组特征给出的重要性排序一致性低，因此关于『最重要的因素』的断言必须限定在具体模型口径内。",
+  "sub_hypotheses": [
+    "H1（口径分歧）：线性模型与树模型的特征重要性 Spearman 秩相关低于 0.5，即两者给出的排序没有实质一致性。",
+    "H2（族内一致）：同为树模型的两个方法之间排序一致性高于 0.8，说明分歧来自模型族而不是随机波动。",
+    "H3（位置效应）：经纬度两个坐标特征在树模型中的合计重要性占比，高于其在线性模型中的合计占比，说明树模型更多依赖位置切分而线性模型更多依赖收入。",
+    "H4（残差结构）：表现最好的模型在目标值最高一档的残差均值为负，即高房价段被系统性低估，这与目标值在上限处的截断形态一致。"
+  ],
+  "analysis_plan": "报告五种方法 5 个种子的 R² 均值与标准差、两两特征重要性 Spearman 秩相关与 Top-3 重合、残差按目标值五等分箱的均值与标准差，以及最优-次优配对检验。重点不是排名先后，而是同一份数据在不同口径下是否给出同一个『最重要特征』。",
+  "metric": "r2",
+  "secondary_metrics": ["mse", "mae"],
+  "objective": "maximize",
+  "data": {
+    "source": "csv",
+    "path": "data/california_housing.csv",
+    "target": "MedHouseVal",
+    "task_type": "regression"
+  },
+  "candidate_methods": [
+    "LinearRegression",
+    "Ridge",
+    "Lasso",
+    {
+      "name": "随机森林",
+      "estimator": "sklearn.ensemble.RandomForestRegressor",
+      "params": { "n_estimators": 200, "min_samples_leaf": 2, "random_state": "<seed>", "n_jobs": -1 }
+    },
+    {
+      "name": "梯度提升树",
+      "estimator": "sklearn.ensemble.GradientBoostingRegressor",
+      "params": { "n_estimators": 200, "learning_rate": 0.1, "max_depth": 3, "random_state": "<seed>" }
+    }
+  ],
+  "notes": "特征为 8 个街区级统计量（收入中位数、房龄、房间数、卧室数、人口、户均人口、纬度、经度），目标为街区房价中位数（单位为十万美元）。目标值上限 5.0001 意味着高房价段被截顶，这是数据本身的形态，不是模型选择能消除的。"
+}
