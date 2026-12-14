@@ -63,20 +63,35 @@ def _fingerprint_data(data, root: Path) -> list[dict]:
         if "://" in raw_path:
             rows.append({"field": field, "source": "remote", "url_sha256": hashlib.sha256(raw_path.encode()).hexdigest()})
             continue
-        candidate = Path(raw_path).expanduser()
-        if not candidate.is_absolute():
-            cwd_candidate = Path.cwd() / candidate
-            candidate = cwd_candidate if cwd_candidate.exists() else root / candidate
-        resolved = candidate.resolve()
+        # 有些字段名长得像路径（file / *_path），内容却是整句话。Windows 的
+        # Path.resolve() 遇到超长串会直接抛 "path too long for Windows"，
+        # 而这个函数是给交付留痕用的：留痕失败不该把整轮论文生成带崩。
+        if len(raw_path) > 200 or "\n" in raw_path or "\r" in raw_path:
+            rows.append({"field": field, "source": "text", "value_head": raw_path[:80],
+                         "status": "not_a_path"})
+            continue
+        try:
+            candidate = Path(raw_path).expanduser()
+            if not candidate.is_absolute():
+                cwd_candidate = Path.cwd() / candidate
+                candidate = cwd_candidate if cwd_candidate.exists() else root / candidate
+            resolved = candidate.resolve()
+            exists = resolved.exists()
+            is_file = exists and resolved.is_file()
+            size = resolved.stat().st_size if is_file else None
+        except (OSError, ValueError) as e:
+            rows.append({"field": field, "source": "path", "value_head": raw_path[:80],
+                         "status": "unreadable", "error": str(e)[:120]})
+            continue
         if (field, str(resolved)) in seen:
             continue
         seen.add((field, str(resolved)))
-        if not resolved.exists():
+        if not exists:
             rows.append({"field": field, "path": resolved.name, "status": "missing", "sha256": None})
-        elif resolved.is_file():
+        elif is_file:
             rows.append({
                 "field": field, "path": resolved.name, "status": "hashed",
-                "size_bytes": resolved.stat().st_size, "sha256": _sha256_file(resolved),
+                "size_bytes": size, "sha256": _sha256_file(resolved),
             })
         else:
             digest, size, count = hashlib.sha256(), 0, 0

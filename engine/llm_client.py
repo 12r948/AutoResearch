@@ -104,6 +104,9 @@ def current_channel() -> int:
     return (_ACTIVE_IDX[0] % len(chs)) if chs else -1
 
 
+_IMPORT_ERR: list[str] = []   # 记住「因为缺依赖而不可用」，只提示一次
+
+
 def _client_or_none():
     """返回 (client, model, extra) 或 None。不抛异常。走当前激活的通道。"""
     chs = channels()
@@ -111,7 +114,15 @@ def _client_or_none():
         return None
     try:
         from openai import OpenAI  # noqa: F401
-    except ImportError:
+    except ImportError as e:
+        # 早先这里直接 return None，结果整条链路「有 Key 却永远不可用」，
+        # 表现为论文悄悄退回模板、计划被标成确定性兜底，而日志里一个字都没有。
+        # 本机同时存在多个解释器（3.11 装了 openai、3.13 没装），这种静默尤其致命。
+        if not _IMPORT_ERR:
+            _IMPORT_ERR.append(str(e))
+            print(f"[llm_client] 无法导入 openai（{e}）：当前解释器 "
+                  f"{sys.executable} 没装这个包，LLM 全部功能不可用。"
+                  f"换用装了依赖的解释器，或对该解释器执行 pip install openai。")
         return None
     ch = chs[_ACTIVE_IDX[0] % len(chs)]
     # max_retries=0：SDK 默认重试 2 次，会和本模块的退避重试叠乘（一次探测变 6 次请求），
@@ -399,10 +410,42 @@ def _raw_chat(client, model, extra, messages, *, max_tokens, timeout,
     raise RuntimeError(f"LLM 调用失败（已重试 {max_attempts} 次）：{last!r}")
 
 
+# 单次输出预算天花板。这里原来写着「实测硬上限约 4096」，是错的：
+# 2026-12-13 对 deepseek-v4-flash 逐档压测（要求它一直写、不给停），实测
+#   max_tokens= 8192 → completion= 8192, reasoning=6431, finish=length（真被截断）
+#   max_tokens=16384 → completion=13269, reasoning=7522, finish=stop（正常写完）
+#   max_tokens=32768 → completion=16834, reasoning=6715, finish=stop
+# 也就是说端点根本没有 4096 的墙，32768 都能用。真正吃掉预算的是 reasoning：
+# 思考型模型一次思考就要 6000~7500 tokens，给 8192 只剩 1000 多 token 写正文，
+# 出来的东西自然只有一千多字——篇幅上不去不是模型写不动，是我们把它的纸给没收了。
+# 也顺手测了「完全不传 max_tokens」：服务端用自带的默认值，模型照样写到自己认为
+# 完整就停（completion=10835、finish=stop）。所以「不设」在当前端点是可行的，
+# 但默认值由服务端说了算，它哪天调小我们看不出来、只会表现为章节变短。
+# 结论：设一个远大于实际需要的值最稳——max_tokens 是上限而不是配额，
+# 给 32768 而模型只写 2800 字，账单只按 2800 字算，多给不花钱。
+_OUT_CAP = int(os.environ.get("LLM_OUT_CAP") or "32768")
+
+
+def _reasoning_tokens(r) -> int:
+    """取本次生成里「思考」占掉的 token 数；取不到返回 0。"""
+    try:
+        d = r.usage.completion_tokens_details
+        return int(getattr(d, "reasoning_tokens", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def chat_text(prompt: str, system: str | None = None,
               temperature: float = 0.3, max_tokens: int = 1500,
               timeout: int = 90) -> str:
-    """调用网关返回纯文本。失败抛异常，由调用方决定兜底。"""
+    """调用网关返回纯文本。失败抛异常，由调用方决定兜底。
+
+    这里必须区分「模型不想说」和「模型没说出口」：思考型模型（deepseek-v4 系列等）
+    的 reasoning token 与正文共用同一份 max_tokens 预算，预算被思考吃光时返回
+    content 为空、finish_reason=length。早先把这种空正文当普通空字符串返回，
+    上层就把它理解成「模型没话说」，静默降级到模板/确定性兜底——整条链路看起来
+    正常，实际一个字都没保存下来。所以：预算不够就放大预算重试，真拿不到再抛错。
+    """
     c = _client_or_none()
     if c is None:
         raise RuntimeError("LLM 网关不可用（缺 Key 或依赖）")
@@ -411,30 +454,90 @@ def chat_text(prompt: str, system: str | None = None,
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-    r = _raw_chat(client, model, extra, messages,
-                  max_tokens=max_tokens, timeout=timeout,
-                  temperature=temperature, max_attempts=3, backoff_base=2.5, cap=20.0)
-    return (r.choices[0].message.content or "").strip()
+
+    budget = max(256, int(max_tokens))
+    for attempt in range(5):
+        # 大预算意味着长生成，socket 超时也得跟着放宽，否则会在写到一半时被我们自己掐断。
+        wait = max(timeout, int(budget / 48) + 60)
+        r = _raw_chat(client, model, extra, messages,
+                      max_tokens=budget, timeout=wait,
+                      temperature=temperature, max_attempts=3, backoff_base=2.5, cap=20.0)
+        choice = r.choices[0]
+        text = (choice.message.content or "").strip()
+        used = _reasoning_tokens(r)
+        reason = choice.finish_reason
+        # finish_reason=length 说明这段输出被预算砍断了——不管正文是空的（思考吃光）
+        # 还是只剩半截，都不算合格产出：半截章节比没有章节更难发现。
+        if reason == "length" and budget < _OUT_CAP and attempt < 4:
+            nxt = min(_OUT_CAP, budget * 2)
+            print(f"[LLM] 输出被截断（思考 {used} tokens、正文 {len(text)} 字，"
+                  f"预算 {budget}→{nxt}），放大后重试")
+            budget = nxt
+            continue
+        if text:
+            return text
+        raise RuntimeError(
+            f"LLM 返回空正文：finish_reason={reason}，思考 {used} tokens，"
+            f"max_tokens={budget}。"
+            + ("预算已达该端点天花板，请缩短要求或拆小任务。" if budget >= _OUT_CAP else "")
+        )
+    raise RuntimeError("LLM 返回空正文：重试后仍无内容")  # pragma: no cover
 
 
 def chat_json(prompt: str, system: str | None = None,
               temperature: float = 0.3, max_tokens: int = 2500,
-              timeout: int = 120) -> dict:
-    """调用网关并尽力解析 JSON。解析失败返回 {}（调用方兜底）。"""
-    text = chat_text(prompt, system=system, temperature=temperature,
-                     max_tokens=max_tokens, timeout=timeout)
-    if not text:
-        return {}
-    m = re.search(r"```json\s*(.*?)```", text, re.S)
-    blob = m.group(1) if m else text
-    s, e = blob.find("{"), blob.rfind("}")
-    if s >= 0 and e > s:
-        blob = blob[s:e + 1]
+              timeout: int = 120, strict: bool = False) -> dict:
+    """调用网关并尽力解析 JSON。解析失败返回 {}（调用方兜底）。
+
+    strict=True 时，空正文（思考吃光预算/模型拒答）不再折叠成 {}，
+    而是抛 RuntimeError——需要区分「模型没答」和「模型答了但 JSON 坏了」的
+    调用方（如协作助理判断计划来源）用这个。
+    """
     try:
-        obj = json.loads(blob)
-        return obj if isinstance(obj, dict) else {}
-    except Exception:
+        text = chat_text(prompt, system=system, temperature=temperature,
+                         max_tokens=max_tokens, timeout=timeout)
+    except RuntimeError:
+        if strict:
+            raise
+        print("[llm_client] 模型未产出正文（详见上一条），本次按空结果处理。")
         return {}
+
+    # JSON 被预算砍断时，text 是半截的：chat_text 只能看到「有正文」，看的是残文。
+    # 早先遇到这种情况只打一行日志就 return {}，上层拿到空 dict 只好退回模板骨架，
+    # 成品因此「看着正常、其实整段缺失」。这里改为按需放大预算重跑，直到闭合或到顶。
+    budget = max_tokens
+    for attempt in range(3):
+        m = re.search(r"```json\s*(.*?)```", text, re.S)
+        blob = m.group(1) if m else text
+        s, e = blob.find("{"), blob.rfind("}")
+        if s >= 0 and e > s:
+            blob = blob[s:e + 1]
+        try:
+            obj = json.loads(blob)
+            return obj if isinstance(obj, dict) else {}
+        except Exception as e:
+            opened, closed = blob.count("{"), blob.count("}")
+            truncated = opened != closed
+            if truncated and budget < _OUT_CAP and attempt < 2:
+                nxt = min(_OUT_CAP, max(budget * 2, 8192))
+                print(f"[llm_client] JSON 未闭合（{opened} 开 / {closed} 闭，"
+                      f"输出 {len(text)} 字符），预算 {budget}→{nxt} 重跑")
+                budget = nxt
+                try:
+                    text = chat_text(prompt, system=system, temperature=temperature,
+                                     max_tokens=budget, timeout=max(timeout, int(budget / 48) + 60))
+                except RuntimeError:
+                    if strict:
+                        raise
+                    return {}
+                continue
+            # 不是截断而是结构本身坏了：把证据打出来，别再静默
+            if opened != closed or len(text) > 3000:
+                print(f"[llm_client] JSON 解析失败（结构损坏）：{type(e).__name__}；"
+                      f"输出 {len(text)} 字符，花括号 {opened} 开 / {closed} 闭；"
+                      f"尾部片段：{blob[-80:]!r}。")
+            return {}
+    return {}
 
 
 # 全局系统提示：所有 Agent 默认遵循的「不编造、基于素材」铁律。

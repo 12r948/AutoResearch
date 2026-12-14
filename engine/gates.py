@@ -27,6 +27,7 @@ import json
 import re
 import sys
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 
 # 让本模块无论从哪个工作目录被调用，都能 import 论文类型注册表（单一事实来源）
@@ -75,6 +76,21 @@ CATALOG = [
     {"id": "G11", "level": "P2", "stage": "trace", "name": "执行轨迹可审计",
      "artifact": "00_trace.jsonl", "rule": "有阶段记录且无 error 状态",
      "action": "看 trace 定位失败阶段与耗时", "authority": "无需放行"},
+    {"id": "G12", "level": "P1", "stage": "write", "name": "正文达到论文体量",
+     "artifact": "06_paper/paper_full.md",
+     "rule": "正文汉字数 ≥ 20000（本科毕业设计正文体量；G02 的 6000 只是「不是骨架稿」的下限）",
+     "action": "篇幅不足是论述层次不够的信号：补齐每章的第二条论述线后重跑写作，不得靠重复句子灌水达标",
+     "authority": "作者可留痕放行（须说明所在学校字数要求确实低于 2 万字）"},
+    {"id": "G13", "level": "P1", "stage": "write", "name": "文献被真正用于论证",
+     "artifact": "06_paper/paper_full.md",
+     "rule": "引用不得堆在单一章节：综述章引用占比 ≤ 65%，且结果章或讨论章至少一章引用 ≥ 3 处",
+     "action": "文献只在综述里列一遍等于没用来论证；重写结果与讨论，把本文数字与文献数字正面对照",
+     "authority": "作者可留痕放行（综述型论文天然集中在综述章，须写明论文类型）"},
+    {"id": "G14", "level": "P1", "stage": "write", "name": "篇幅由内容撑起而非注水",
+     "artifact": "06_paper/paper_full.md",
+     "rule": "信息密度三项同时成立：数字密度 ≥ 25/千字、空泛词 ≤ 8/千字、高相似段落对 ≤ 3",
+     "action": "字数是被论据撑出来的结果，不是目标。密度不达标说明在靠同义反复凑篇幅——回实验端补采集维度，别在写作端加句子",
+     "authority": "作者可留痕放行（须说明该章的定性论述确实无法量化）"},
 ]
 
 _BY_ID = {g["id"]: g for g in CATALOG}
@@ -263,6 +279,86 @@ def _evaluate_one(out: Path, meta: dict) -> dict:
         n = (d or {}).get("n_cited", 0) if isinstance(d, dict) else 0
         return (pass_(f"正文实际引用 {n} 篇 / 入选 {(d or {}).get('n_selected')} 篇")
                 if n else fail("n_cited=0：入选文献一篇都没进正文"))
+
+    if gid == "G12":
+        p = out / meta["artifact"]
+        if not p.exists():
+            return unknown("未找到 06_paper/paper_full.md（本次未出稿）")
+        n = _cn_chars(p.read_text(encoding="utf-8", errors="ignore"))
+        return (pass_(f"正文 {n} 个汉字，达到论文体量")
+                if n >= 20000 else
+                fail(f"正文仅 {n} 个汉字（论文体量门槛 20000）：论述层次不够，"
+                     f"不是句子不够。补写各章的第二条论述线，不要重复已说的内容"))
+
+    if gid == "G13":
+        p = out / meta["artifact"]
+        if not p.exists():
+            return unknown("未找到 06_paper/paper_full.md（本次未出稿）")
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        # 只统计正文里的引用标记，先切掉参考文献列表与代码块，避免把文献条目当正文引用
+        body = re.split(r"\n## 参考文献", text)[0]
+        body = re.sub(r"```[\s\S]*?```", "", body)
+        chunks = re.split(r"\n(?=## )", body)
+        per: list[tuple[str, int]] = []
+        for c in chunks:
+            m = re.match(r"##\s*(.+)", c)
+            if not m:
+                continue
+            per.append((m.group(1).strip(), len(re.findall(r"\[\d+\]", c))))
+        total = sum(n for _, n in per)
+        if total == 0:
+            return fail("正文没有任何引用标记：文献一篇都没用于论证")
+        review = [n for t, n in per if ("研究现状" in t or "相关工作" in t or "文献综述" in t)]
+        review_n = max(review) if review else 0
+        share = review_n / total
+        # 结果/讨论类章节必须有一章真的在与文献对话
+        talk = [n for t, n in per
+                if any(k in t for k in ("结果", "讨论", "分析"))]
+        best_talk = max(talk) if talk else 0
+        ev = (f"正文引用 {total} 处，综述章 {review_n} 处（占 {share:.0%}），"
+              f"结果/讨论/分析章最多 {best_talk} 处")
+        if share > 0.65:
+            return fail(ev + "：引用集中在综述章，结果与讨论没有和文献对话")
+        if best_talk < 3:
+            return fail(ev + "：结果/讨论章引用不足 3 处，文献没被用来解释本文数字")
+        return pass_(ev)
+
+    if gid == "G14":
+        p = out / meta["artifact"]
+        if not p.exists():
+            return unknown("未找到 06_paper/paper_full.md（本次未出稿）")
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        body = re.split(r"\n## 参考文献", text)[0]
+        body = re.sub(r"```[\s\S]*?```", "", body)
+        han = len(re.findall(r"[\u4e00-\u9fff]", body))
+        if han < 1000:
+            return unknown(f"正文仅 {han} 字，密度指标无统计意义")
+        nums = len(re.findall(r"\d+\.?\d*", body))
+        num_density = nums / han * 1000
+        empty_words = ("具有重要意义", "具有重要价值", "值得进一步研究", "不言而喻",
+                       "众所周知", "综上所述", "总而言之", "至关重要", "不可忽视",
+                       "日益", "飞速发展", "广泛关注", "一定程度上", "某种意义", "不言自明")
+        empty_hits = sum(body.count(w) for w in empty_words)
+        empty_density = empty_hits / han * 1000
+        # 段落级重复：长段落两两比对，相似度过高说明在用不同措辞说同一件事
+        paras = [q.strip() for q in body.splitlines()
+                 if len(re.findall(r"[\u4e00-\u9fff]", q)) >= 120]
+        dup_pairs = 0
+        for i in range(len(paras)):
+            for j in range(i + 1, len(paras)):
+                if SequenceMatcher(None, paras[i], paras[j]).quick_ratio() > 0.62:
+                    if SequenceMatcher(None, paras[i], paras[j]).ratio() > 0.45:
+                        dup_pairs += 1
+        ev = (f"数字密度 {num_density:.1f}/千字、空泛词 {empty_density:.1f}/千字、"
+              f"高相似段落对 {dup_pairs}（长段落共 {len(paras)} 段）")
+        bad = []
+        if num_density < 25:
+            bad.append("数字密度偏低，论述没落到具体证据上")
+        if empty_density > 8:
+            bad.append("空泛表述过密，像在凑篇幅")
+        if dup_pairs > 3:
+            bad.append(f"{dup_pairs} 对段落高度相似，同一论点换了说法重复")
+        return fail(ev + "：" + "；".join(bad)) if bad else pass_(ev)
 
     if gid == "G11":
         p = out / meta["artifact"]
