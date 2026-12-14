@@ -2017,6 +2017,191 @@ class TestGatherBudget(unittest.TestCase):
         self.assertEqual(set(seen), {1}, f"预算模式下仍在重试：{seen}")
 
 
+class TestReadBudget(unittest.TestCase):
+    """抓取预算不能把阅读预算吃干。
+
+    回归背景：抓取与逐篇阅读共用一个 deadline，慢源一叠加就把 300s 用光，
+    `_lm_read_screen` 进门即 break，一篇摘要没读，`01_literature.json` 里
+    `confidence` 全是 keyword_only，闸门 G07 报 0/60，文献质量归零。
+    两段必须分开计时：抓取到点让路，阅读有独立配额。
+    """
+
+    def _run_with_fake_clock(self, budget_sec, fetch_consumes_all=True):
+        """用假时钟跑 run()，记录抓取与阅读各自拿到的 deadline。"""
+        import agents.literature_gather_agent as G
+
+        clock = {"t": 5000.0}
+        seen = {}
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_fetch(queries, per_query=40, deadline=None, **_kw):
+            seen["fetch_deadline"] = deadline
+            if deadline and fetch_consumes_all:
+                clock["t"] = deadline          # 抓取把这一段的预算用满
+            return [{"id": f"doi:{i}", "title": f"论文 {i}", "venue": "V",
+                     "year": 2020, "quality_score": 0.5, "abstract": "abs"}
+                    for i in range(3)]
+
+        def fake_read(topic, pool, out_dir, **kw):
+            # 只看主阅读那一次：⑤-d 的入选补读刻意带了 +60s 宽限，
+            # 拿它来比会掩盖「主阅读根本没预算」这个问题。
+            if "read_deadline" not in seen:
+                seen["read_deadline"] = kw.get("deadline")
+            seen["read_called"] = True
+            seen["read_calls"] = seen.get("read_calls", 0) + 1
+            return {}
+
+        def fake_select(cands, topic, **kw):
+            return cands[:3], {"dropped": {}, "role_stats": {}}
+
+        with patch.object(G, "LLM") as LLM:
+            LLM.available.return_value = True
+            LLM.FACT_FIRST_SYSTEM = "sys"
+            with patch.object(G.time, "time", fake_time), \
+                 patch.object(G, "_lm_queries", return_value=["q1"]), \
+                 patch.object(G, "_fetch_pool", fake_fetch), \
+                 patch.object(G, "_lm_read_screen", fake_read), \
+                 patch.object(G, "_lm_filter", return_value={
+                     "keep_ids": None, "role_map": {}, "gaps": [],
+                     "missing_queries": []}), \
+                 patch.object(G, "_add_gists", return_value=0), \
+                 patch.object(G.LA, "select_by_role", fake_select), \
+                 patch.object(G.LA, "_domain_tokens", return_value=[]), \
+                 patch("builtins.print"):
+                G.run("测试选题", out_dir="/tmp/_read_budget_test",
+                      budget_sec=budget_sec)
+        return seen
+
+    def test_reading_gets_its_own_deadline_after_fetch(self):
+        seen = self._run_with_fake_clock(300)
+        self.assertTrue(seen.get("read_called"), "阅读环节根本没被调用")
+        self.assertGreater(
+            seen["read_deadline"], seen["fetch_deadline"],
+            "阅读与抓取共用了截止时间——抓取用满预算时阅读一篇也读不到")
+
+    def test_reading_not_starved_even_when_fetch_uses_full_slice(self):
+        """抓取把配额用满后，阅读仍应拿到至少 40 秒。"""
+        seen = self._run_with_fake_clock(300, fetch_consumes_all=True)
+        left = seen["read_deadline"] - seen["fetch_deadline"]
+        self.assertGreaterEqual(left, 40, f"阅读只剩 {left:.0f}s")
+
+    def test_split_keeps_fetch_workable_on_tiny_budget(self):
+        """总预算很小时，抓取也不能被压到 0——否则一条请求都发不出去。"""
+        import time
+        import agents.literature_gather_agent as G
+        now = time.time()
+        fetch, read = G._split_budget(30, now=now)
+        self.assertGreaterEqual(fetch - now, 29.0, "小预算下抓取段被压没了")
+        self.assertGreaterEqual(read - now, 30.0)
+        self.assertGreaterEqual(read, fetch)
+
+    def test_read_screen_skips_when_remaining_below_min(self):
+        """剩余时间连一批都读不完时，不许再发模型调用。"""
+        import time
+        import agents.literature_gather_agent as G
+
+        calls = []
+        with patch.object(G.LLM, "chat_json", side_effect=lambda *a, **k: calls.append(1) or {}), \
+             patch("builtins.print"):
+            got = G._lm_read_screen("选题", [{"id": "a", "title": "t", "abstract": "x"}],
+                                    __import__("pathlib").Path("/tmp/_rb"),
+                                    deadline=time.time() + 5)
+        self.assertEqual(got, {})
+        self.assertEqual(calls, [], "剩余 5s 仍在发起阅读调用")
+
+    def test_read_screen_passes_timeout_within_budget(self):
+        """逐篇阅读的单次超时不得超过剩余预算。"""
+        import time
+        import pathlib
+        import agents.literature_gather_agent as G
+
+        seen = {}
+
+        def fake_chat_json(prompt, **kw):
+            seen["timeout"] = kw.get("timeout")
+            return {"verdicts": [{"id": "a", "what": "做了 X", "relation": "背景",
+                                  "usable_in": "引言", "why": "领域背景"}]}
+
+        with patch.object(G.LLM, "chat_json", fake_chat_json), \
+             patch.object(G.LLM, "FACT_FIRST_SYSTEM", "sys", create=True), \
+             patch("builtins.print"):
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                G._lm_read_screen("选题", [{"id": "a", "title": "t", "abstract": "x"}],
+                                  pathlib.Path(td), deadline=time.time() + 40)
+        self.assertIn("timeout", seen)
+        self.assertLessEqual(seen["timeout"], 40, f"超时 {seen['timeout']}s 超出剩余预算")
+
+
+class TestOutputCap(unittest.TestCase):
+    """有墙上时间预算的调用必须能封住输出预算。
+
+    回归背景：`chat_text` 遇到 finish_reason=length 就翻倍重试，一路滚到 32768，
+    对应的 socket 等待也跟着滚到十分钟以上。逐篇阅读本来单批只要几十秒，
+    实际跑出来一批能占掉整段预算——预算管理形同虚设。
+    """
+
+    def _fake_raw(self, seen):
+        class _Resp:
+            def __init__(self):
+                self.choices = [type("C", (), {
+                    "message": type("M", (), {"content": ""})(),
+                    "finish_reason": "length"})()]
+                self.usage = type("U", (), {"completion_tokens_details": None})()
+
+        def raw(client, model, extra, messages, **kw):
+            seen.append(kw.get("max_tokens"))
+            return _Resp()
+        return raw
+
+    def test_max_out_caps_escalation(self):
+        from engine import llm_client as L
+        seen = []
+        with patch.object(L, "_client_or_none", return_value=(object(), "m", {})), \
+             patch.object(L, "_raw_chat", self._fake_raw(seen)), \
+             patch.object(L, "_reasoning_tokens", return_value=0), \
+             patch("builtins.print"):
+            with self.assertRaises(RuntimeError):
+                L.chat_text("p", max_tokens=2600, max_out=5200)
+        self.assertTrue(seen)
+        self.assertLessEqual(max(seen), 5200, f"封顶 5200 却放大到 {max(seen)}")
+
+    def test_without_max_out_still_escalates(self):
+        """不封顶时保持原行为：长文写作确实需要放大预算。"""
+        from engine import llm_client as L
+        seen = []
+        with patch.object(L, "_client_or_none", return_value=(object(), "m", {})), \
+             patch.object(L, "_raw_chat", self._fake_raw(seen)), \
+             patch.object(L, "_reasoning_tokens", return_value=0), \
+             patch("builtins.print"):
+            with self.assertRaises(RuntimeError):
+                L.chat_text("p", max_tokens=2600)
+        self.assertGreater(max(seen), 2600, "默认路径不该被误封顶")
+
+    def test_read_screen_passes_output_cap(self):
+        import time
+        import pathlib
+        import tempfile
+        import agents.literature_gather_agent as G
+
+        seen = {}
+
+        def fake_chat_json(prompt, **kw):
+            seen.update(kw)
+            return {"verdicts": [{"id": "a", "what": "做了 X", "relation": "背景",
+                                  "usable_in": "引言", "why": "背景"}]}
+
+        with patch.object(G.LLM, "chat_json", fake_chat_json), \
+             patch.object(G.LLM, "FACT_FIRST_SYSTEM", "sys", create=True), \
+             patch("builtins.print"):
+            with tempfile.TemporaryDirectory() as td:
+                G._lm_read_screen("选题", [{"id": "a", "title": "t", "abstract": "x"}],
+                                  pathlib.Path(td), deadline=time.time() + 120)
+        self.assertIn("max_out", seen, "逐篇阅读没有封顶输出预算")
+
+
 class PlanToExecutionHandoffTest(unittest.TestCase):
     """计划里的自然语言不能直接当执行参数——这是真跑起来才暴露的坑。
 
