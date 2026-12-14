@@ -14,6 +14,7 @@ spec 契约见 SPEC_SCHEMA.md。
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.util
 import json
 import os
@@ -904,6 +905,16 @@ def cmd_plan(args) -> int:
 
     # 4) 跑分析 + 出论文
     res = run_task(spec, out_dir, make_paper=not args.no_paper, mode=args.mode)
+    # 实验段失败时 analysis 就是 None（错误记在 errors 里）。以前这里直接 a.get()，
+    # 结果是「缺 numpy」这种明确错误被一句 AttributeError 盖掉，排查全靠猜。
+    if res.get("errors"):
+        print("[plan] 执行阶段有错误：")
+        for e in res["errors"]:
+            print("  -", e)
+    if not res.get("analysis"):
+        print("[plan] 实验没有产出结果，已中止（上面的错误就是原因）。"
+              "常见原因：缺 numpy/scikit-learn 等依赖（pip install -r requirements.txt）。")
+        return 2
     a = res["analysis"]
     summary = {
         "out_dir": res["out_dir"],
@@ -1255,6 +1266,59 @@ def cmd_gates(args) -> int:
     return 0
 
 
+def cmd_metrics(args) -> int:
+    """证据层指标卡：查数字/引用/图表能否点回原始产物（不等于论文质量）。"""
+    from engine import evidence_metrics as EM
+
+    rep = EM.collect(Path(args.out))
+    if args.write:
+        p = Path(args.out) / EM.REPORT_FILE
+        p.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[指标] 已写入 {p}")
+    print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else EM.render_text(rep))
+    if args.exit_code and rep["summary"]["fail"]:
+        return 3
+    return 0
+
+
+def cmd_claims(args) -> int:
+    """论断—证据地图：每条核心结论挂上数字/引用/位置，判断权留给人。"""
+    from engine import claim_map as CM
+
+    rep = CM.collect(Path(args.out))
+    if args.write:
+        p = Path(args.out) / CM.REPORT_FILE
+        p.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[论断地图] 已写入 {p}")
+    print(json.dumps(rep, ensure_ascii=False, indent=2) if args.json else CM.render_text(rep))
+    return 0
+
+
+def cmd_quality_cards(args) -> int:
+    """产出质量判据卡 + 调节闭环：评测→人表态→回流写作→验证。"""
+    from engine import quality_cards as QC
+
+    if getattr(args, "qc_constraints", False):
+        print(json.dumps(QC.constraints(), ensure_ascii=False, indent=2))
+        return 0
+    if getattr(args, "qc_validate", None):
+        print(json.dumps(QC.validate(args.qc_validate[0], args.qc_validate[1]),
+                         ensure_ascii=False, indent=2))
+        return 0
+    if getattr(args, "qc_mark", None):
+        d, cid, stance = args.qc_mark
+        print(json.dumps(QC.mark(d, cid, stance, getattr(args, "note", "") or ""),
+                         ensure_ascii=False, indent=2))
+        return 0
+
+    rep = QC.collect(Path(args.out))
+    print(QC.render_text(rep))
+    if args.write and rep.get("status") == "ok":
+        j, m = QC.save(rep, Path(args.out))
+        print(f"\n[判据卡] 已写入 {j}\n[判据卡] 已写入 {m}")
+    return 0
+
+
 def cmd_backends(args) -> int:
     """领域后端：列出接线点、已装依赖、缺口优先级，并校验 ANALYSIS_JSON 契约。"""
     from engine import backend_contract as BC
@@ -1423,6 +1487,27 @@ def cmd_doctor(args) -> int:
         pass
     base = os.environ.get("OPENAI_BASE_URL", "")
     model = os.environ.get("OPENAI_MODEL", "")
+
+    # 依赖体检放最前面：缺 numpy 这类包会让实验引擎直接崩，但错误常被吞进
+    # result["errors"]，表面看起来只是「论文像模板」。先报依赖，省掉一整轮瞎猜。
+    print("=== 运行依赖 ===")
+    _DEPS = (
+        ("numpy", "实验引擎"), ("sklearn", "实验引擎"), ("pandas", "读表格数据"),
+        ("scipy", "显著性检验"), ("matplotlib", "图表"), ("docx", "Word 导出"),
+        ("openai", "模型调用"),
+    )
+    _missing = []
+    for _mod, _why in _DEPS:
+        try:
+            _m = importlib.import_module(_mod)
+            print(f"  {_mod:<12} OK  {getattr(_m, '__version__', '')}")
+        except Exception:
+            _missing.append(_mod)
+            print(f"  {_mod:<12} 缺失 —— {_why}不可用")
+    if _missing:
+        print(f"  → 先执行：pip install -r requirements.txt（缺 {', '.join(_missing)}）")
+    print()
+
     print("=== 模型网关 ===")
     print(f"  地址：{base or '（未配置）'}")
     print(f"  模型：{model or '（未配置）'}")
@@ -1723,6 +1808,31 @@ def main() -> int:
     gp.add_argument("--who", default="", help="放行人")
     gp.add_argument("--why", default="", help="放行理由")
     gp.set_defaults(func=cmd_gates)
+
+    mp = sub.add_parser("metrics", help="证据层指标卡：数字/引用/图表是否可溯源（实证型第 1 块）")
+    mp.add_argument("--out", required=True, help="产物目录")
+    mp.add_argument("--json", action="store_true", help="输出完整 JSON 报告")
+    mp.add_argument("--write", action="store_true", help="把报告写入 08_evidence_metrics.json")
+    mp.add_argument("--exit-code", action="store_true", help="有失败卡时返回退出码 3")
+    mp.set_defaults(func=cmd_metrics)
+
+    cp = sub.add_parser("claims", help="论断—证据地图：每条结论挂数字/引用/位置，不下结论")
+    cp.add_argument("--out", required=True, help="产物目录")
+    cp.add_argument("--json", action="store_true", help="输出完整 JSON 报告")
+    cp.add_argument("--write", action="store_true", help="写入 09_claim_map.json")
+    cp.set_defaults(func=cmd_claims)
+
+    qp = sub.add_parser("quality-cards", help="质量判据卡 + 调节闭环（评测→表态→回流→验证）")
+    qp.add_argument("--out", default="", help="产物目录")
+    qp.add_argument("--write", action="store_true", help="写入 10_quality_cards.json/.md")
+    qp.add_argument("--mark", nargs=3, dest="qc_mark", metavar=("目录", "卡号", "表态"),
+                    help="对某张卡表态 accepted/rejected/unsure，回流成写作约束")
+    qp.add_argument("--note", default="", help="表态说明")
+    qp.add_argument("--constraints", action="store_true", dest="qc_constraints",
+                    help="查看人确认后、供下一轮写作的调节约束")
+    qp.add_argument("--validate", nargs=2, dest="qc_validate", metavar=("调节前", "调节后"),
+                    help="对比两轮判据卡，验证采纳的问题是否消失")
+    qp.set_defaults(func=cmd_quality_cards)
 
     fbp = sub.add_parser("feedback", help="反馈台账：统计/教训/补记/标记修复/导出回归用例")
     fbp.add_argument("--stats", action="store_true", help="按类型统计问题分布")

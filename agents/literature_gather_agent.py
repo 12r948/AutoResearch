@@ -115,14 +115,24 @@ def _lm_queries(topic: str, task_type: str, method_cn: list[str],
 # 按稳定性排序：crossref 是当前最稳的一路，放首位；易限流的放后面，
 # 任一源 429/503 由 _fetch_pool 自动降权，其余源继续。
 _SOURCE_FUNCS = {
-    "crossref": lambda q, n: LA.fetch_crossref(q, max_results=n),
-    "arxiv": lambda q, n: lit_mod.fetch_arxiv(q, max_results=n),
-    "s2": lambda q, n: LA.fetch_semantic_scholar(q, max_results=n),
-    "openalex": lambda q, n: LA.fetch_openalex(q, max_results=n),
-    "europepmc": lambda q, n: LA.fetch_europepmc(q, max_results=n),
-    "local": lambda q, n: LA.fetch_imported(q, max_results=n),
+    "crossref": lambda q, n, timeout=30, retries=1: LA.fetch_crossref(
+        q, max_results=n, timeout=timeout),
+    "arxiv": lambda q, n, timeout=30, retries=1: lit_mod.fetch_arxiv(
+        q, max_results=n, timeout=timeout, max_retries=retries),
+    "s2": lambda q, n, timeout=12, retries=1: LA.fetch_semantic_scholar(
+        q, max_results=n, timeout=timeout),
+    "openalex": lambda q, n, timeout=30, retries=1: LA.fetch_openalex(
+        q, max_results=n, timeout=timeout),
+    "europepmc": lambda q, n, timeout=30, retries=1: LA.fetch_europepmc(
+        q, max_results=n, timeout=timeout, max_retries=retries),
+    "local": lambda q, n, timeout=5, retries=1: LA.fetch_imported(
+        q, max_results=n, timeout=timeout),
 }
 _SOURCE_DEFAULT = "crossref,arxiv,s2,openalex,europepmc,local"
+
+# 剩余预算低于这个值就不再发起新的源请求：一次请求最坏要 30s（arxiv 还带重试），
+# 只剩几秒还去发，等于把预算往后拖一整轮超时。
+_MIN_REMAIN_SEC = 5.0
 
 
 def enabled_sources() -> list[str]:
@@ -155,15 +165,41 @@ def _fetch_pool(queries: list[str], per_query: int = 40, deadline: float | None 
             break
         _before = len(seen_ids)
         _ok = False
+        _out_of_budget = False
         for name in sources:
             if name in down:
                 continue
+            # 预算检查必须下沉到「每次源请求之前」。只在每条检索式开头查一次的话，
+            # 一条检索式要串行跑完 6 个源，而 arxiv 单次 timeout 30s 还带 4 次重试，
+            # 单源最坏两分钟——预算 300s 的流程实测能跑成 20 分钟黑屏。
+            if deadline:
+                _remain = deadline - time.time()
+                if _remain < _MIN_REMAIN_SEC:
+                    print(f"[GatherAgent] 检索时间预算用尽（剩余 {max(0, _remain):.0f}s），"
+                          f"停止抓取；已抓 {len(raw)} 条候选")
+                    _out_of_budget = True
+                    break
             fn = _SOURCE_FUNCS[name]
             n = max(8, per_query // 3) if name == "arxiv" else per_query
+            # 剩余预算要「均分给还没跑的数据源」，并且把它作为这一次请求的超时。
+            # 只卡单次超时不够：arxiv 默认 4 次重试，30s×4 就是两分钟，
+            # 一个源足以把整个预算吃穿（实测 60s 预算跑出 120s+）。
+            # 有 deadline 时不重试——预算是硬边界，宁可少抓一轮，也不能黑屏。
+            _retries = 1
+            if deadline:
+                _remain = max(0.0, deadline - time.time())
+                _pending = sum(1 for s in sources if s not in down) or 1
+                _cap = max(5, min(30, int(_remain / _pending)))
+            else:
+                _cap = 30
+                _retries = 4 if name == "arxiv" else (2 if name == "europepmc" else 1)
+            _t0 = time.time()
             try:
-                _got = fn(q, n)
+                _got = fn(q, n, timeout=_cap, retries=_retries)
                 raw += _got
                 _ok = _ok or bool(_got)
+                # 报出每个源的耗时，卡住时能立刻看出在等谁
+                print(f"[GatherAgent]   {name:<10} {len(_got):>3} 篇 · {time.time() - _t0:.1f}s")
             except Exception as e:  # noqa: BLE001
                 msg = str(e)
                 if "429" in msg or "Too Many" in msg:
@@ -174,6 +210,8 @@ def _fetch_pool(queries: list[str], per_query: int = 40, deadline: float | None 
                     print(f"[GatherAgent] {name} 拒绝访问，本次运行内跳过该源")
                 else:
                     print(f"[GatherAgent] {name} 检索失败（{q[:36]}）：{e}")
+        if _out_of_budget:
+            break
         if not _ok:
             fails += 1
             if fails >= 3:

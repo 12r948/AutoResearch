@@ -13,10 +13,16 @@ from pathlib import Path
 
 
 def parse_verdict_table(md: str):
-    """从 markdown 中提取子假设裁决表，返回 {H1: 裁决, ...}。"""
+    """从 markdown 中提取子假设裁决表，返回 {H1: 裁决, ...}。
+
+    列的排布不写死：评审要求把「判据」单列时，表会变成
+    「子假设｜判据｜裁决｜依据」四列，此时 cells[1] 是判据而不是裁决。
+    按表头定位「裁决」所在列，找不到再退回第二列。
+    """
     rows = {}
     # 匹配 | 子假设 | 裁决 | 依据 | 表头之后的数据行
     in_table = False
+    v_idx = 1
     for line in md.splitlines():
         s = line.strip()
         if not s.startswith("|"):
@@ -27,13 +33,14 @@ def parse_verdict_table(md: str):
             continue
         if cells[0] in ("子假设", "假设", "子假设/裁决") or "裁决" in cells[1]:
             in_table = True
+            v_idx = next((i for i, c in enumerate(cells) if "裁决" in c), 1)
             continue
         if in_table:
             first = cells[0]
             m = re.match(r"^(H\d)", first)
             if m:
                 hid = m.group(1)
-                rows[hid] = cells[1]
+                rows[hid] = cells[v_idx] if v_idx < len(cells) else cells[1]
     return rows
 
 

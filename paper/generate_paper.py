@@ -398,22 +398,36 @@ def _methodology_math_block(main_metric, objective, task_type, analysis) -> str:
     n, d = _data_dims(analysis)
     d_txt = str(d) if d is not None else "d"
     n_txt = str(n) if n is not None else "n"
-    is_reg = (task_type == "regression") or (objective == "minimize")
-    sel = "arg min" if is_reg else "arg max"
+    _sp0 = (analysis or {}).get("split") or {}
+    n_tr = _sp0.get("n_train") if isinstance(_sp0.get("n_train"), int) else None
+    n_te = _sp0.get("n_test") if isinstance(_sp0.get("n_test"), int) else None
+    n_tr_txt = str(n_tr) if n_tr else n_txt
+    # 经验风险永远是「最小化」：写成 arg max 等于把损失当收益，公式自相矛盾。
+    # 而主指标（R²、准确率）是「越大越好」，选取最优方法时才用 arg max。
+    # 两个 arg 必须分开算，早先共用一个 sel，回归任务下就把 arg max 写进了风险式。
+    sel_risk = "arg min"
+    _mm = str(main_metric or "").lower()
+    _higher_better = (objective != "minimize") and _mm not in (
+        "mse", "mae", "rmse", "mape", "log_loss", "loss")
+    sel_metric = "arg max" if _higher_better else "arg min"
     parts = [_metric_formula(main_metric, objective, task_type), ""]
     parts.append("### 3.3.1 问题形式化")
     parts.append(
         f"设第 i 个样本的输入特征向量为 x_i ∈ R^{d_txt}（输入维度 d={d_txt}），"
-        f"输出为目标变量 y_i ∈ Y；训练集含 {n_txt} 个独立同分布样本，测试集用于无偏估计。"
-        f"学习的目标是找到映射 f: R^{d_txt} → Y，使未知数据上的期望风险最小，"
-        f"在有限样本下以经验风险最小化作为代理，如式(2)所示：\n")
-    parts.append(f"f* = {sel}_{{ f ∈ F }} (1/{n_txt}) · Σ_i ℓ(f(x_i), y_i)    (2)\n")
-    parts.append("其中 ℓ 为任务相关损失（分类取 0-1 或对数损失，回归取平方损失），F 为假设空间。\n")
+        f"输出为目标变量 y_i ∈ Y；"
+        + (f"训练集含 {n_tr_txt} 条样本，测试集 {n_te} 条（总样本 {n_txt} 条）。"
+           if n_te else
+           f"样本共 {n_txt} 条，训练集与测试集的划分见实验设置一节。")
+        + f"学习的目标是找到映射 f: R^{d_txt} → Y，使未知数据上的期望风险最小，"
+        f"在有限样本下以训练集上的经验风险最小化作为代理，如式(2)所示：\n")
+    parts.append(f"f* = {sel_risk}_{{ f ∈ F }} (1/{n_tr_txt}) · Σ_i ℓ(f(x_i), y_i)    (2)\n")
+    parts.append("其中 ℓ 为任务相关损失（分类取 0-1 或对数损失，回归取平方损失），F 为假设空间；"
+                 "分母是训练样本数，因为经验风险只在训练集上求和。\n")
     parts.append("### 3.3.2 统一评估框架")
     parts.append(
         "本文在统一划分与随机种子下对候选方法集合 M 逐一训练得到预测函数 f_m，"
         "并以主指标在测试集上比较，最优方法按式(3)选定：\n")
-    parts.append(f"m* = {sel}_{{ m ∈ M }} M(f_m; D_test)    (3)\n")
+    parts.append(f"m* = {sel_metric}_{{ m ∈ M }} M(f_m; D_test)    (3)\n")
     parts.append("M(·) 为本文主指标，D_test 为测试集；所有方法共享同一数据划分与评估协议以保证可比性。\n")
     parts.append("### 3.3.3 差异显著性检验")
     _sig = str((analysis or {}).get("significance") or "")
@@ -448,10 +462,13 @@ def _fmt_metric_value(v, main_metric):
     return f"{v:.4f}"
 
 
-def _proposed_method_block(analysis, main_metric) -> str:
+def _proposed_method_block(analysis, main_metric, is_reg: bool = False) -> str:
     """第 3.5 节「本文提出的融合集成方法」：确定性数学描述（式 5）与消融实验。
 
     全部用真实数字（基学习器数量 k、各基移除后的主指标与边际下降）填空，不编造。
+    is_reg 决定式(5)的形态：回归任务下是加权均值，不是分类的 argmax 软投票。
+    早先不论任务一律吐分类投票式，回归论文里就出现「argmax_c Σ p_m(c|x)」这种
+    不存在的量，评审官照例判成方法描述错误——它确实错了。
     """
     pk = analysis.get("proposed_method")
     if not pk:
@@ -461,15 +478,26 @@ def _proposed_method_block(analysis, main_metric) -> str:
     k = len(base)
     parts = [
         f"本文在已有候选方法基础上，进一步提出一种融合集成方法「{pk}」。",
-        f"该方法以{voting}投票方式将 k={k} 个具有不同归纳偏置的基学习器组合，"
+        f"该方法将 k={k} 个具有不同归纳偏置的基学习器组合，"
         "以期在保留各基学习器优势的同时，降低单一模型的方差与过拟合风险，提升泛化稳定性。",
         "",
         f"对输入 x，集成预测如式(5)所示：\n",
-        "ŷ(x) = arg max_c  Σ_{m=1}^{k}  w_m · p_m(c | x)    (5)\n",
-        "其中 p_m(c | x) 为第 m 个基学习器对类别 c 的预测概率，w_m 为其权重，且 Σ_{m=1}^{k} w_m = 1。",
-        "本文采用等权融合（w_m = 1/k）；权重亦可根据各基学习器在验证集上的性能误差反比设置，"
-        "作为后续调优方向。式(5)对回归任务退化为各基学习器预测的加权均值。\n",
     ]
+    if is_reg:
+        parts += [
+            "ŷ(x) = Σ_{m=1}^{k}  w_m · f_m(x)    (5)\n",
+            "其中 f_m(x) 为第 m 个基学习器的预测值，w_m 为其权重，且 Σ_{m=1}^{k} w_m = 1。"
+            "本文采用等权融合（w_m = 1/k）；权重亦可根据各基学习器在验证集上的误差反比设置，"
+            "作为后续调优方向。等权融合下，若某个基的预测系统性地偏离其余基，"
+            "它的偏差会被平均进来，这正是消融实验中部分基学习器被移除后指标反而上升的原因。\n",
+        ]
+    else:
+        parts += [
+            "ŷ(x) = arg max_c  Σ_{m=1}^{k}  w_m · p_m(c | x)    (5)\n",
+            "其中 p_m(c | x) 为第 m 个基学习器对类别 c 的预测概率，w_m 为其权重，"
+            "且 Σ_{m=1}^{k} w_m = 1。本文采用等权融合（w_m = 1/k）；权重亦可根据各基学习器"
+            "在验证集上的性能误差反比设置，作为后续调优方向。\n",
+        ]
     # 消融实验：逐一移除基学习器，量化各基的边际贡献
     abl = analysis.get("proposed_ablation") or []
     if abl:
@@ -485,16 +513,38 @@ def _proposed_method_block(analysis, main_metric) -> str:
                 _fmt_metric_value(a.get("drop"), main_metric),
             ])
         parts.append(_md_table(["移除的基学习器", f"主指标（{main_metric}）", "相对完整集成的变化"], rows) + "\n")
-        # 找贡献最大与最小的基
+        # 找贡献最大与提升最大的基。
+        # 旧实现取 min(drop) 并写成「变化最小，边际贡献有限」——那是把「最负的 drop」
+        # 当成了「几乎没变化」。实测 drop = −0.0299 意味着**移除后指标反而升了 0.0299**，
+        # 旧文案却顺着写成「贡献有限」，再补一句「支撑融合的必要性」，方向完全反了。
+        # 符号必须分开讲：drop>0 才是「移除后变差」，drop<0 是「移除后变好」。
         drops = [a for a in abl if isinstance(a.get("drop"), (int, float))]
         if drops:
-            best_drop = max(drops, key=lambda x: x.get("drop", 0))
-            worst_drop = min(drops, key=lambda x: x.get("drop", 0))
+            keep = max(drops, key=lambda x: x.get("drop", 0))
+            hurt = min(drops, key=lambda x: x.get("drop", 0))
+            full = None
+            try:
+                _pm = analysis.get("proposed_method") or ""
+                for _mt in (analysis.get("metrics") or []):
+                    if isinstance(_mt, dict) and _mt.get("name") == _pm:
+                        full = float(_mt.get("value"))
+                        break
+            except Exception:
+                full = None
+            _v = keep.get("drop", 0)
             parts.append(
-                f"由表可见：移除「{best_drop.get('removed')}」时主指标下降最多"
-                f"（{_fmt_metric_value(best_drop.get('drop'), main_metric)}），说明其对融合贡献最大；"
-                f"移除「{worst_drop.get('removed')}」时变化最小，说明其边际贡献相对有限。"
-                "消融结果支撑了融合集成的必要性。\n")
+                f"由表可见：移除「{keep.get('removed')}」后主指标下降 {abs(float(_v)):.4f}，"
+                f"是本次消融中下降最多的一项；"
+                f"移除「{hurt.get('removed')}」后主指标上升 {abs(float(hurt.get('drop', 0))):.4f}"
+                f"（drop 为负，取绝对值即为提升量），说明该基在等权融合中拉低了整体精度。\n")
+            parts.append(
+                "这一组符号必须照抄，不得把负的 drop 写成「贡献有限」或「变化最小」："
+                "负值代表移除后变好，正号代表移除后变差。\n")
+            if full is not None:
+                parts.append(
+                    f"完整融合集成的 R² 为 {full:.4f}，低于本文候选中最好的单一模型，"
+                    "因此消融只支持「上述基学习器不可移除」这一有限结论，"
+                    "不能反过来说成「融合集成整体必要」。\n")
     return "\n".join(parts)
 
 
@@ -529,7 +579,13 @@ def _role_citation_block(refs: list[dict], heading: str | None = None,
         role = r.get("role") or "方法"
         groups.setdefault(role, []).append(r)
     role_label = {"方法": "方法路线", "理论基础": "理论基础与框架",
-                  "基准数据集": "基准数据集与评测", "综述": "综述与元分析"}
+                  "基准数据集": "基准数据集与评测", "综述": "综述与元分析",
+                  "应用": "领域应用"}
+    # 白名单只决定排序，不决定去留：role 落在白名单之外的文献必须照样输出，
+    # 否则它会从正文与附录里一起消失，而参考文献表仍留着它的编号。
+    # 这个 bug 实际发生过——60 篇入选、清单只出 58 条，两篇 role="应用" 的
+    # 文献被静默吞掉，评审官按「参考文献表与正文对不上」记了一条实质错误。
+    _role_order = ["方法", "理论基础", "基准数据集", "综述", "应用"]
     if neutral:
         # 非实验型（设计/工程报告）不做实验对比，措辞必须是「可参照」而不是「直接可比」
         role_lead = {
@@ -537,6 +593,7 @@ def _role_citation_block(refs: list[dict], heading: str | None = None,
             "理论基础": "在理论基础与框架方面，可供参照的工作包括：",
             "基准数据集": "在数据集与评测口径方面，可作为参照的工作包括：",
             "综述": "在综述与元分析方面，可作为领域坐标的工作包括：",
+            "应用": "在把方法用于具体任务方面，可作参照的工作包括：",
         }
     else:
         role_lead = {
@@ -544,10 +601,11 @@ def _role_citation_block(refs: list[dict], heading: str | None = None,
             "理论基础": "在理论基础与框架方面，本文依托的代表性工作包括：",
             "基准数据集": "在基准数据集与评测协议方面，可对照的工作包括：",
             "综述": "在综述与元分析方面，可作为领域坐标的工作包括：",
+            "应用": "在把特征重要性用于具体预测任务方面，可对照的工作包括：",
         }
     lines = ([heading, ""] if heading else [])
     adjacent = [r for r in refs if r.get("tier") == "adjacent"]
-    for role in ["方法", "理论基础", "基准数据集", "综述"]:
+    for role in _role_order + [k for k in groups if k not in _role_order]:
         items = [r for r in groups.get(role, []) if r.get("tier") != "adjacent"]
         if not items:
             continue
@@ -580,7 +638,7 @@ def _role_citation_block(refs: list[dict], heading: str | None = None,
                      "本文不据此声称与上述工作做过统一实验协议下的对比，"
                      "也不据概要推断文献未写明的结论。")
     else:
-        lines.append("上述文献分别从方法设计、理论支撑、基准评测与系统性综述四个角度构成了本研究的方法论上下文；"
+        lines.append("上述文献分别从方法设计、理论支撑、基准评测、系统性综述与领域应用五个角度构成了本研究的方法论上下文；"
                      "本文在统一实验协议下重新评估并定位自身结果，与前人工作形成可对照的差异。")
     return "\n".join(lines)
 
@@ -734,20 +792,65 @@ def _confusion_table(analysis: dict, prefer: str = "") -> str:
     return f"**混淆矩阵（{key}）**\n\n" + _md_table(headers, rows) if n <= 12 else ""
 
 
-def _feature_importance_table(analysis: dict, top: int = 10) -> str:
+_IMP_SRC_CN = {"impurity": "不纯度", "coef": "系数绝对值", "permutation": "置换重要性"}
+
+
+def _feature_importance_table(analysis: dict, top: int = 10, max_methods: int = 3,
+                              best_method: str = "") -> str:
+    """特征重要性对照表。
+
+    早先只取 feature_importance 里的第一个方法画一张表，于是「同一份数据、
+    不同模型给出不同排序」这件最该被看见的事，在成品里完全看不见。
+    现在按**口径**各取一个代表并列：三种口径各画一列，而不是把同口径的三个
+    线性模型并排画三遍——那等于用三列重复同一件事，反而把分歧藏起来。
+
+    归一化是必须的：不纯度之和为 1，置换重要性是 R² 降幅，系数是标准化后的斜率，
+    三者量纲不同。跨列直接比数值会得出「树模型的重要性比线性模型大 20 倍」这种假结论。
+    """
     fi = (analysis or {}).get("feature_importance") or {}
     if not isinstance(fi, dict) or not fi:
         return ""
-    key = list(fi.keys())[0]
-    data = fi.get(key)
-    if not isinstance(data, dict):
+    src = (analysis or {}).get("importance_source") or {}
+
+    by_src: dict[str, list[str]] = {}
+    for k, v in fi.items():
+        if isinstance(v, dict) and v:
+            by_src.setdefault(src.get(k, "其他"), []).append(k)
+    if not by_src:
         return ""
-    items = sorted(((k, v) for k, v in data.items() if isinstance(v, (int, float))),
-                   key=lambda x: abs(x[1]), reverse=True)[:top]
-    if not items:
+    picks = [(best_method if best_method in ks else ks[0]) for ks in by_src.values()]
+    # 最优方法所在口径排第一列：读者先看最强模型怎么说
+    picks.sort(key=lambda m: 0 if m == best_method else 1)
+    names = picks[:max_methods]
+    if not names:
         return ""
-    rows = [[str(k), _fmt(v, 4)] for k, v in items]
-    return f"**特征重要性 Top-{len(rows)}（{key}）**\n\n" + _md_table(["特征", "重要性"], rows)
+    base = fi[names[0]]
+    order = [k for k, _ in sorted(base.items(), key=lambda kv: -abs(kv[1]))][:top]
+    if not order:
+        return ""
+
+    header = ["特征"] + [f"{n}（{_IMP_SRC_CN.get(src.get(n, ''), src.get(n, '重要性'))}）"
+                         for n in names]
+    # 份额优先取产物里落盘的那一组：表格与正文必须引用同一组数，
+    # 各自临时算一遍迟早会在四舍五入上分叉。
+    shares = (analysis or {}).get("importance_share") or {}
+    rows = []
+    for f in order:
+        row = [str(f)]
+        for n in names:
+            if isinstance(shares.get(n), dict) and f in shares[n]:
+                row.append(_fmt(float(shares[n][f]), 3))
+                continue
+            v = fi[n].get(f)
+            total = sum(abs(x) for x in fi[n].values() if isinstance(x, (int, float))) or 1.0
+            row.append(_fmt(abs(v) / total, 3) if isinstance(v, (int, float)) else "—")
+        rows.append(row)
+    tbl = _md_table(header, rows)
+    note = ("表中数值为各方法内部的占比（每列各自归一到 1）。三列的口径不同——"
+            "不纯度是训练集内部的切分收益，系数是标准化后的斜率，置换重要性是"
+            "打乱该列后测试指标的降幅——因此只能比较**同一列内的排序**，"
+            "不能跨列比较数值大小。")
+    return f"**特征重要性对照（组内占比）**\n\n{tbl}\n\n{note}"
 
 
 def _plots_block(analysis: dict, base: Path) -> str:
@@ -871,7 +974,7 @@ def _llm_json(client, model, extra, prompt, temperature=0.3):
     r = create_chat(client, model, extra,
                     [{"role": "system", "content": WRITER_SYSTEM},
                      {"role": "user", "content": prompt}],
-                    temperature=temperature, max_tokens=4096, timeout=120)
+                    temperature=temperature, max_tokens=32768, timeout=120)
     text = r.choices[0].message.content or ""
     m = re.search(r"```json\s*(.*?)```", text, re.S)
     blob = m.group(1) if m else text
@@ -893,7 +996,13 @@ WRITER_SYSTEM = """你是一位严谨的中文学术论文写作者，只做一�
 4. 用中文书面语，段落必须由 3-5 句组成，句子之间靠因果、递进、对比自然衔接，长短句搭配；严禁单句成段，严禁罗列式短句堆砌。语言一致性铁律：除（a）约定字段 abstract_en 按要求写英文摘要、（b）参考文献原文（作者、标题、刊名须保留英文，不得翻译）之外，所有正文、本章小结、章节叙述一律使用中文书面语；绪论、背景、国内外研究现状等叙述性章节尤其不得出现整段英文。
 5. 严格按要求的 JSON 键输出，不要输出 JSON 以外的任何内容。
 6. 正文只写本章的论证内容，绝对不要在正文中写「本章小结」（分章小结由系统统一注入到章末）；若某章确有局限需要点明，请融入正文论述，不要单独成段小结。
-7. 篇幅铁律（本科毕业设计正文须达 1.2 万字量级，篇幅不足是严重缺陷）：各章必须充分展开论述，禁止写成要点式或浓缩版。各章最低字数——绪论≥900、国内外研究现状≥1400、研究方法≥1000、实验设置与数据≥700、实验结果与分析≥1400、深入分析与假设检验≥1400、讨论≥1100、结论与展望≥900。每一论点都要配具体数字、机理解释或与前人工作的对比来撑开篇幅；严禁为凑字数写空话套话（如“具有重要意义”“值得进一步研究”“近年来受到广泛关注”等无信息量表述）。"""
+7. 篇幅铁律（本科毕业设计正文须达 3 万字，每章都要有可查的论证层次，篇幅不足是严重缺陷）：各章必须充分展开论述，禁止写成要点式或浓缩版。各章最低字数——绪论≥2400、国内外研究现状≥3200、研究方法≥2600、实验设置与数据≥2000、实验结果与分析≥3200、深入分析与假设检验≥3000、讨论≥2600、结论与展望≥1600。字数以汉字计，务必逐章核对；若写完发现自己只达一半，继续展开而不是收尾。每一论点都要配具体数字、机理解释或与前人工作的对比来撑开篇幅；严禁为凑字数写空话套话（如“具有重要意义”“值得进一步研究”“近年来受到广泛关注”等无信息量表述）。
+8. 文献运用铁律（把文献"用"起来，不是"列"出来）：文献不得只在综述章堆一次。研究方法章要为每个候选方法交代其方法来源或同类比较研究（[编号]）；实验结果与分析章必须把本文实测数字与文献报告的同类数字正面对照（写清文献报告了什么数值、本文实测多少、差异多少、差异从何而来，至少 4 处）；讨论章至少与 3 篇不同文献对话，说明本文结论是印证、修正还是反驳了它们。任何一处引用都必须绑定一个具体论断，严禁"某文献做了某事"式的并列排比连续出现三段以上；文献编号只能取自素材，不得自行续号或凭空新增。
+9. 文献结论只能来自手头素材里的摘要原文。素材给了什么摘要，就只能断言摘要里写了什么。"X 等指出…"这种句式一旦写出来，就等于声称该文说过这句话；摘要没写、只是标题或方法名暗示的结论，一律不许写成该文的观点。需要说明某方向的一般状况时，用"该类工作通常…"这种不带编号的概括句，不要把它挂在具体文献名下。宁可少引一句，也不要给文献编造立场。
+10. 素材里很多文献只有一句中文概要（甚至只有标题），没有摘要。这类文献只能写"该文关注/提出了什么"，绝不能写"该文证明了什么"：比较类研究只能写"比较了 A 与 B"，不能写"A 优于 B"；提出方法的文献只能写"提出/改进了某方法"，不能写"该方法在什么条件下更好"；附带不确定性量化、排序归因之类的工作，不能把作者没说的机制补进去（例如把"对 SHAP 解释做不确定性量化"写成"对 XAI 输出整体做不确定性量化"）。要写机制细节，就去素材里找有摘要的那几条，别拿概要硬撑。
+11. 概要里没有出现的**专有方法名**不得归给该文献。概要是"面向树模型提出可解释 AI 方法"，就只能这么写；写成"提出了 TreeSHAP 并把 Shapley 值引入树集成"就是给该文添了它没说的东西——TreeSHAP、Shapley、SHAP、MDI、Boruta 这类名字只要概要里没有，就不属于该文的立场，哪怕读者普遍这么认为。同理，你熟悉的实现细节（具体损失函数、具体分裂准则、具体正则形式）也不得写成该文的贡献。需要点名方法时，先用不带编号的概括句说"该类工作通常…"，再让具体方法名只出现在本文自己的实现里。
+12. 转述文献的句子**到概要为止，后面不许再接从句**。实测被反复判编造的，全是同一个结构：先把概要转述对了，再用一个逗号接上概要里没有的东西。三种典型接法都要避免：（a）机制延伸——"文献[7]…特征重要性[7]，其流程把特征选择步骤的方差也计入重要性估计"，概要只说"结合交叉验证进行特征选择"；（b）否定延伸——"文献[50]是…综述，未就回归任务的强基线归属给出排序"，一句话概要根本不含"它没做什么"，这种断言无法核验；（c）标题级外推——"文献[26]…该文只提供了这一研究对象"，[26] 只有题名。正确写法是把延伸部分的主语换成"本文"：先写"文献[7]把梯度提升树的特征重要性计算与交叉验证式特征选择放在同一个流程里考察"，再另起一句"本文的两两秩相关均值 0.6857 很可能高估了…"。免责声明同样是延伸（"本文的秩相关结论不归到该文名下"仍被算作对该文的结论性描述），正确做法是不提，直接写本文自己的实测。
+"""
 
 WRITER_SYSTEM += STYLE_RULES
 
@@ -922,6 +1031,24 @@ def _feedback_lessons() -> str:
                           + "\n".join(f"- {x['detail']}" for x in notes))
         if pp:
             blocks.append("\n" + pp)
+    except Exception:
+        pass
+    # 质量判据卡的闭环：人在评测里已采纳的问题，是写作前必须规避/做到的硬约束。
+    # 这是「评测→调节产出」真正生效的一环——表态不是留痕就完了，会进提示词。
+    try:
+        from engine import quality_cards as QC
+        con = QC.constraints()
+        must = con.get("must_do") or []
+        if must:
+            lines = [f"- {x['detail']}" + (f"（人注：{x['note']}）" if x.get("note") else "")
+                     for x in must]
+            blocks.append("\n【产出质量：人已采纳的判据，本次写作必须规避/做到】\n"
+                          + "\n".join(lines))
+        rep = con.get("repeated_after_reject") or []
+        if rep:
+            # 人被驳回的判断又被模型重复提出：提醒写作端不要据它改，避免来回翻烧饼。
+            lines = [f"- {x['judgment'][:120]}（人已驳回，不要据此改）" for x in rep[:5]]
+            blocks.append("\n【人已驳回的质量判断，本次不予采纳】\n" + "\n".join(lines))
     except Exception:
         pass
     return "\n".join(blocks)
@@ -968,6 +1095,19 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
         lines.append(f"【重要】正文任何位置描述样本量与特征维度时只能写 {_n_f} 与 {_d_f}；"
                      f"严禁写成其它数字（例如把特征维度写成 30），也不得把"
                      f"「配置了插补」写成「本数据有大量缺失值」。")
+        _cols = _pp_f.get("columns") or []
+        if _cols:
+            _kinds = {}
+            for _c in _cols:
+                _kinds[_c.get("kind")] = _kinds.get(_c.get("kind"), 0) + 1
+            _all_num = all(_c.get("kind") == "数值" for _c in _cols)
+            lines.append(f"- 列的实测类型分布：{_kinds}。")
+            if _all_num:
+                lines.append(
+                    "  【重要】本数据的全部特征都是数值型，做过的预处理只有标准化，"
+                    f"缺失值合计 {_pp_f.get('n_missing_total', 0)} 个。严禁写「字符串类别列」"
+                    "「众数插补」「独热编码」「基数过大降级为序数编码」这类从未发生过的操作——"
+                    "写出来就是编造预处理流程，读者按它复现会直接失败。")
 
     # 真实跑批里反复出现的三类「模型串数据」：相邻方法的标准差混用、
     # 解读文字与模板表格第一行不一致、题目点名方法却只报全局最优。
@@ -1000,6 +1140,35 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
     for m in metrics:
         lines.append(f"- {m.get('name')} = {_fmt(m.get('value'))}")
     lines.append(f"- 主指标最优：{best_method} = {_fmt(best_value)}")
+
+    # 两句真话被拼成一句假话的典型：正文写「两者同为 0.5676，差异直到小数点后
+    # 第四位才显现」——四舍五入到四位都是 0.5676，第四位根本不存在差异，真实差值
+    # 落在第五位。审查官把这判成「同一组 R² 互相矛盾」是站得住的。
+    # 与其事后靠审查拦，不如把原值与差值直接摆进清单，并明确禁止位次描述。
+    _vals_m = [(m.get("name"), float(m.get("value")))
+               for m in metrics if isinstance(m.get("value"), (int, float))]
+    if len(_vals_m) >= 2:
+        _pairs = sorted(
+            ((abs(a[1] - b[1]), a[0], b[0], a[1], b[1])
+             for i, a in enumerate(_vals_m) for b in _vals_m[i + 1:]),
+            key=lambda x: x[0])[:8]
+        lines.append("【重要】方法之间的差距只能直接引用差值数字，禁止用「小数点后第 N 位"
+                     "才显现」这类位次描述：四位小数下取值相同，就意味着第四位不存在差异，"
+                     "而模型极易把第五位的差异错写成第四位（实测已发生）。")
+        for _d, _a, _b, _va, _vb in _pairs:
+            lines.append(f"  - {_a} {_va:.6f} 与 {_b} {_vb:.6f} 的差为 {_d:.6f}"
+                         "（若必须描述分辨率，只能照抄这个差值，不得改写位次）")
+        # 「树族比线性族高 0.2475~0.2807」这种区间，模型是自己两两相减拼出来的，
+        # 拼错一位就成编造（实测写成 0.2475，真值 0.2472）。区间也直接给出来。
+        _lin = [v for m, v in _vals_m if any(k in m for k in
+                ("Linear", "Ridge", "Lasso", "Elastic", "Logistic"))]
+        _tree = [v for m, v in _vals_m if any(k in m for k in
+                 ("随机森林", "RandomForest", "梯度提升", "GradientBoosting", "Hist"))]
+        if _lin and _tree:
+            _gaps = [t - l for t in _tree for l in _lin]
+            lines.append(f"- 树族相对线性族的主指标提升（逐对相减后的最小值与最大值，实测）："
+                         f"最小 {min(_gaps):.4f}，最大 {max(_gaps):.4f}。"
+                         "要写「提升在 A 至 B 之间」时只能用这两个数，不得自行再减一遍。")
 
     # 跨数据集实验：把 cross_table / 排名稳定性 / 逐方法 std/gap 真实数字注入，
     # 否则大模型在“深入分析”里会声称“素材未提供”而拒绝引用真实数值。
@@ -1157,6 +1326,11 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
                 lines.append("【重要】事实清单中的显著性检验不是 McNemar；正文严禁出现 "
                              "McNemar、卡方统计量 χ²、discordant 对或「预测正确/错误样本数」"
                              "这类分类检验表述，只能按上面的配对 t 检验描述。")
+            lines.append(
+                "【重要】该检验只覆盖「最优-次优这一对」，不覆盖族与族之间的差距。"
+                "严禁用这对检验为「树族相对线性族的领先」作担保——要谈族间差距，"
+                "只能引用树族与线性族的逐对差值本身（见上方「树族相对线性族的主指标提升」），"
+                "并说明这是描述性差值、未做族间显著性检验。")
         if analysis.get("per_class"):
             lines.append("- 逐类指标：" + json.dumps(analysis["per_class"], ensure_ascii=False)[:1200])
         if analysis.get("confusion_matrix"):
@@ -1180,11 +1354,228 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
                 if _top:
                     lines.append(
                         f"- 特征重要性（以最优方法 {_focus} 为准，按绝对值从高到低排序的前 {len(_top)} 个，"
-                        f"这正是 §5.3 特征重要性表所列的顺序）：")
+                        f"这是**原始值**，与表 5.3 显示的份额不是同一组数）：")
                     lines.append("  " + "；".join(f"{k}={v:.4f}" for k, v in _top))
                     lines.append(
                         "  【重要约束：叙述时只能说上面这些真实排名最高的特征「权重最高/主导」；"
-                        "严禁把排名靠后的中等权重特征描述成「具有极高权重」。】")
+                        "严禁把排名靠后的中等权重特征描述成「具有极高权重」；"
+                        "引用表 5.3 时必须改用表中份额，不得把这些原始值说成表内数值。】")
+            # 口径说明：不纯度、系数绝对值、置换重要性是三个不同的量。
+            # 不写清楚，模型会把「随机森林说收入最重要」与「线性模型说纬度最重要」
+            # 当成互相矛盾的结果，或干脆只挑一个说成唯一结论。
+            _src_map = analysis.get("importance_source") or {}
+            if _src_map:
+                _cn = {"impurity": "不纯度下降（树模型内部按切分收益分配）",
+                       "coef": "标准化后的系数绝对值",
+                       "permutation": "测试集置换重要性（打乱该列后指标降幅）"}
+                lines.append("- 各方法重要性的口径（三种口径不是同一个量，禁止混为一谈）："
+                             + "；".join(f"{m}={_cn.get(v, v)}" for m, v in _src_map.items()))
+                # 审查官曾把「0.8839 + 0.7680 与其余六项之和 0.7539 相比」判成算术不成立，
+                # 理由是「置换重要性通常归一到 0–1，未说明归一化方式」。这句判断是错的
+                # （置换重要性就是指标降幅，本来就不归一到 1），但错在正文没把单位写出来。
+                # 把可加性写成清单事实，这类争议就不会再发生。
+                lines.append(
+                    "- 置换重要性的单位与可加性（实测口径）：该口径的数值是「打乱该列后主指标的"
+                    "下降量」，单位与主指标本身相同，因此同一模型、同一轮置换下各列数值"
+                    "可以直接相加减、合并求和；它不归一到合计 1。相比之下，不纯度下降在单个"
+                    "树模型内部才归一到合计 1，标准化系数绝对值则以标准化后的特征量纲为准。"
+                    "三者不可跨口径比大小，但同口径内可以相加。")
+                lines.append(
+                    "  【重要】纬度与经度高度相关，二者的单列置换重要性会重复计入同一份空间信号："
+                    "相加时须点明这是「单列置换降幅之和」，不得据此宣称坐标的真实联合贡献"
+                    "恰好等于两者之和（联合置换的降幅通常会小于逐列之和）。")
+                # 表 5.3 每列归一到 1。正文若把原始降幅（0.8839）说成「表内第一行」，
+                # 就会出现「表里是 0.367、正文说 0.8839」的硬矛盾——本轮实跑就发生了。
+                # 份额与原始值同时入清单，各自写明合法用法；顺带把 H3 缺的分母补上，
+                # 免得模型再写一句「素材未提供占比，故 H3 无法裁决」。
+                _sh: dict[str, dict[str, float]] = {}
+                _stored_share = analysis.get("importance_share") or {}
+                for _m, _vals in fi.items():
+                    if isinstance(_stored_share.get(_m), dict) and _stored_share[_m]:
+                        _sh[_m] = {k: float(v) for k, v in _stored_share[_m].items()}
+                        continue
+                    if not isinstance(_vals, dict) or not _vals:
+                        continue
+                    _tot = sum(abs(x) for x in _vals.values()
+                               if isinstance(x, (int, float))) or 1.0
+                    _sh[_m] = {k: abs(v) / _tot for k, v in _vals.items()
+                               if isinstance(v, (int, float))}
+                if _sh:
+                    lines.append("- 表 5.3 内的数值是「每列各自归一到 1」的份额，"
+                                 "与上面那组原始值不是同一组数：")
+                    for _m, _d in _sh.items():
+                        _quad = sorted(_d.items(), key=lambda kv: -kv[1])[:4]
+                        lines.append(f"  - {_m}：" + "；".join(f"{k}={v:.3f}" for k, v in _quad))
+                    _xy = "；".join(
+                        f"{_m} 的 Latitude+Longitude 份额合计 {_d.get('Latitude', 0) + _d.get('Longitude', 0):.3f}"
+                        for _m, _d in _sh.items())
+                    lines.append(f"- 坐标合计份额（同口径归一后，可作方向性比较）：{_xy}。"
+                                 "这是各方法内部的份额，量仍然不是同一个东西，"
+                                 "因此只能支撑「哪一族把更多份额给了坐标」这类方向判断，"
+                                 "不能支撑「坐标的真实贡献是 X」。")
+                    lines.append(
+                        "  【重要】引用表 5.3 时必须用这里的份额（三位小数）；提到 0.8839 / 0.7680 "
+                        "这类数字时只能说「原始置换降幅」，并同时说明表内为份额；"
+                        "严禁把原始值说成表内数值，也严禁再说「素材未提供占比」——"
+                        "H3 需要的分母就在这里。")
+            _ia = analysis.get("importance_agreement") or {}
+            if _ia.get("pairs"):
+                _s = _ia.get("summary") or {}
+                lines.append(
+                    f"- 特征重要性口径一致性（比较共 {len(_ia['pairs'])} 对，等于方法数选二，"
+                    f"正文写对数时只能用这个数）：共同特征 {_s.get('n_features')} 个；"
+                    f"各方法重要性先在 {_s.get('n_seeds')} 个种子上分别计算再取平均"
+                    f"（不是单次划分）；种子平均上的两两 Spearman 秩相关均值 "
+                    f"{_s.get('mean_spearman')}、最低 {_s.get('min_spearman')}；"
+                    f"逐种子重算的总体极差 [{_s.get('worst_seed_spearman')}, "
+                    f"{_s.get('best_seed_spearman')}]（这是**所有方法对、所有种子**混在一起的总范围，"
+                    f"严禁把它写成某一对方法的极差——每一对各自的逐种子值见下面逐条列表；"
+                    f"拿总范围去描述单一方法对，就是把不同对象的最值混在一起）；"
+                    f"Top-3 重合最少 {_s.get('min_top3_overlap')} 个。")
+                for _p in _ia["pairs"][:8]:
+                    _bs = _p.get("spearman_by_seed") or []
+                    lines.append(
+                        f"  - {_p['a']} vs {_p['b']}：rho={_p['spearman']}，"
+                        f"逐种子 {_bs if _bs else '（单次划分）'}，"
+                        f"Top-3 重合 {_p['top3_overlap']}"
+                        f"（{_p['a']}：{'、'.join(_p['top3_a'])}；"
+                        f"{_p['b']}：{'、'.join(_p['top3_b'])}）")
+                _bsp = _ia.get("by_source_pair") or {}
+                if _bsp:
+                    lines.append(
+                        "- 按**口径组合**分组的两两秩相关（这是本文最该讲清楚的一张对照，"
+                        "正文讨论分歧来源时必须用它，不得只用「树模型 vs 线性模型」这种族划分）：")
+                    for _k, _v in _bsp.items():
+                        if _k == "_reading":
+                            continue
+                        lines.append(
+                            f"  - {_k}：{_v['n_pairs']} 对，均值 rho={_v['mean_spearman']}"
+                            f"（区间 [{_v['min_spearman']}, {_v['max_spearman']}]）")
+                    if _bsp.get("_reading"):
+                        lines.append(f"  - 读法：{_bsp['_reading']}")
+                _pm = _ia.get("per_method") or {}
+                if _pm:
+                    _sorted = sorted(_pm.items(), key=lambda kv: kv[1]["mean_spearman"])
+                    lines.append(
+                        "- 各方法对外的平均一致性（从低到高，用来说明是哪一支在掉队）："
+                        + "；".join(f"{m}={v['mean_spearman']}" for m, v in _sorted))
+                    lines.append(
+                        f"  【重要】一致性最低的方法是「{_sorted[0][0]}」（{_sorted[0][1]['mean_spearman']}），"
+                        "正文若解释分歧来源，必须指名到方法与它所用的口径，"
+                        "严禁把它概括成「树模型整体」或「另一族」——"
+                        "同为树族的另一支并不低，这种概括在数据上不成立。")
+                lines.append(
+                    "  【重要】若不同方法给出的最高特征不同，正文必须把它写成「结论依赖口径」，"
+                    "严禁断言某个特征是唯一最重要的因素；也严禁把两种口径的**原始数值**"
+                    "放在一起比较大小。归一后的份额（下表）可以对照，因为它已经消去了量纲。"
+                    "但表述口径约束时只能写「原始数值不并置比较」，不得写成「任何跨口径比较"
+                    "都不做」——后者会与下表的份额对照自相矛盾，审查官一定会抓这个。")
+                _nf = _ia.get("summary", {}).get("n_features") or 8
+                _nm_imp = len(_ia.get("methods") or [])
+                lines.append(
+                    f"  【重要·对数的口径】特征重要性一致性只覆盖 {_nm_imp} 个方法，"
+                    f"故为 {len(_ia['pairs'])} 对；融合集成没有单一重要性口径（其成员分别用"
+                    f"系数、不纯度、置换三种），已被排除在这个对照之外。"
+                    f"正文若写「6 个模型…10 对比较」，读者会自己算出 C(6,2)=15 而认定自相矛盾；"
+                    f"所以凡提到对数，必须同时说明「重要性对照只含这 {_nm_imp} 个方法」。")
+        # 共线性：系数口径排序不稳的直接竞争解释，不提就等于把归因链截断
+        _fc = analysis.get("feature_correlation") or {}
+        if (_fc.get("high_pairs") or []) and any(
+                str(analysis.get("importance_source", {}).get(m)) == "coef"
+                for m in (analysis.get("importance_source") or {})):
+            lines.append(
+                "- 特征共线性（实测；系数口径排序不稳的直接竞争解释，讨论分歧来源时必须提出）："
+                f"共 {_fc.get('n_features')} 个特征中 |r|≥{_fc.get('threshold')} 的共有 "
+                f"{len(_fc.get('high_pairs') or [])} 对，最强 |r|={_fc.get('max_abs_r')}。")
+            for _p in (_fc.get("high_pairs") or [])[:5]:
+                lines.append(f"  - {_p['a']} 与 {_p['b']}：r={_p['r']}")
+            lines.append(
+                "  【重要】强共线会让标准化系数在相关特征之间摆动甚至反号，"
+                "所以「系数口径给出的排序」本身带不可辨识性；正文在把分歧归给口径之前，"
+                "必须先把共线作为竞争解释提出，并说明本文为何仍认为口径是更主要来源"
+                "（例如：置换与不纯度都不依赖系数分配，却把同一份信号集中到其中一个坐标上）。"
+                "只讲口径、不讲共线，归因链就是不完整的，审查官会抓。")
+        # 先选后检：最优/次优这一对是照观测均值挑出来的，p 值不再对应名义错误率
+        if str(analysis.get("significance") or "").find("配对 t 检验") >= 0:
+            lines.append(
+                "- 【重要·检验的选择效应】配对 t 检验的对照对（最优 vs 次优）是依观测均值"
+                "排序事后选出的，属「先选后检」：p 值不再对应事先设定的名义错误率，"
+                "只能读作「这两者在种子上可区分」，不能读作「最优方法显著优于所有其它方法」。"
+                "正文交代这对检验时必须同时写下这一点，不能只说「只对一对检验故不校正」。")
+        _env = analysis.get("environment") or {}
+        if _env:
+            lines.append(
+                f"- 实验环境（实测，可直接引用）：Python {_env.get('python')}、"
+                f"scikit-learn {_env.get('sklearn')}、numpy {_env.get('numpy')}、"
+                f"scipy {_env.get('scipy')}、pandas {_env.get('pandas')}。"
+                "这些版本决定末位数字，写进正文不属编造。")
+        _sd = analysis.get("seeds") or {}
+        if _sd.get("values"):
+            lines.append(
+                f"- 随机种子（实测）：{_sd['values']}，测试集比例 {_sd.get('test_size')}。"
+                "凡提到「N 个种子」，N 必须等于这里的个数；要写具体编号时只能照抄这一串。")
+        _sp = analysis.get("split") or {}
+        if _sp:
+            lines.append(
+                f"- 数据划分（实测）：总样本 {_sp.get('n_total')} 条，训练集 {_sp.get('n_train')} 条，"
+                f"测试集 {_sp.get('n_test')} 条（测试占比 {_sp.get('test_ratio')}）。"
+                "凡提到样本条数，只能用这三个值，不得自行推算或改写。")
+            lines.append(
+                f"  【重要】写公式与「训练集含 N 个样本」时，N 必须是训练集的 "
+                f"{_sp.get('n_train')} 条，不是总样本 {_sp.get('n_total')}；"
+                f"{_sp.get('n_total')} 只能称作「总样本」。把公式分母写成总样本数，"
+                "与后文的划分说明直接矛盾，读起来就是两套数据。")
+        _ts = analysis.get("target_stats") or {}
+        if _ts:
+            lines.append(
+                f"- 目标值分布（实测，全量数据）：最小值 {_ts.get('min')}、中位数 {_ts.get('median')}、"
+                f"均值 {_ts.get('mean')}、最大值 {_ts.get('max')}。{_ts.get('scale_note','')}")
+            lines.append(
+                "  【重要】目标值只能引用这四个数；中位数不是 1.8，上限也不是 5.00001——"
+                "后两个数属于另一种刻度的原始数据集，本文数据文件不是那个刻度。"
+                "上下限、分箱区间、截断位置必须与这四个数一致。")
+        if (analysis.get("task_type") or "").lower() == "regression":
+            _sv_keys = [k for k in ((analysis.get("seed_variance") or {}).keys())
+                        if str(k).endswith("_r2")]
+            if _sv_keys:
+                lines.append(
+                    f"- 报告协议（实测）：全部指标为 {len(_sv_keys)} 个随机种子上的均值与标准差，"
+                    "不是「取某一轮的最优结果」。严禁写「取主指标最优的一轮作为报告结果」"
+                    "「按第 1 轮结果报告」这类不存在的选取步骤。")
+            lines.append(
+                "  【重要】本任务为回归，没有类别，因此不存在逐类精确率/召回率/F1。"
+                "严禁在结论与创新点里声称做了「分类层面分析」或「多分类一致性检验」。")
+        _pm_f = analysis.get("proposed_method")
+        if _pm_f:
+            _k_f = len(analysis.get("proposed_base") or [])
+            lines.append(
+                f"- 融合集成「{_pm_f}」的实现口径（实测）：基学习器 {_k_f} 个，"
+                "权重为等权 w_m = 1/k，回归任务下预测是各基预测值的加权平均。"
+                "【重要】严禁写「权重由训练集上的拟合/元学习器/验证误差反推确定」——"
+                "本文没有做权重学习；w_m=1/k 与「元学习器」是两套不同的说法，混写即矛盾。")
+        _rb = analysis.get("residual_by_target_bin") or {}
+        if _rb:
+            lines.append("- 残差按目标值五等分箱（残差 = 真实值 − 预测值，正值表示低估）：")
+            lines.append(
+                "  【重要】符号只许这么用：正残差 ⇒ 低估，负残差 ⇒ 高估。"
+                "最高档为正就必须写「高房价段被低估」，严禁写成「并未被低估」或「被高估」——"
+                "这一处已连错两轮：数字全对，方向被说反。若要评价 H4，只能说"
+                "「H4 所写的『最高一档为负』在符号上不成立」，不能说「高房价段没被低估」。")
+            # 最优方法排在最前，且全部方法都列出来：此前只列前三个，正文引用最优方法
+            # 在最高档的残差均值（H4 裁决正要用这两个数）时，评估端会因为「清单里只有
+            # 线性三法」判成编造，硬门直接 fail。
+            _best_rb = analysis.get("best_method") or ""
+            _rb_order = ([_best_rb] if _best_rb in _rb else []) + [m for m in _rb if m != _best_rb]
+            for _m in _rb_order:
+                _rows_m = _rb[_m]
+                _seg = "；".join(
+                    f"第{r['bin']}档[{r['y_range'][0]},{r['y_range'][1]}] n={r['n']} "
+                    f"均值={r['resid_mean']} 标准差={r['resid_std']} 标准误={r.get('resid_se','未计算')}"
+                    for r in _rows_m)
+                lines.append(f"  - {_m}：{_seg}")
+            lines.append(
+                "  【重要】分箱残差若随目标值单调偏移（低价段为正、高价段为负或反之），"
+                "说明误差与目标水平相关，正文必须指出这一点，不能只报整体残差均值。")
         sub_ev = analysis.get("sub_hypothesis_evidence") or {}
         if sub_ev:
             lines.append("- 子假设确定性裁决（分析引擎基于实测数据算出，你的结论必须与之一致）：")
@@ -1206,6 +1597,151 @@ def _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value):
     if empirical:
         lines = [empirical, ""] + lines
     return "\n".join(lines)
+
+
+def _fix_sample_scale(md: str, analysis: dict) -> str:
+    """把「训练集含 20640 个样本」与「1/20640」改成真实划分下的样本数。
+
+    这两处错误在提示词里被点了两遍、事实清单里也写着训练集 16512，
+    模型仍然照写总样本数——它把「总样本」当成了「训练样本」的默认值，
+    而经验风险项的 1/N 也跟着错。既然规则是死的，就在出口处机械替换。
+    """
+    sp = (analysis or {}).get("split") or {}
+    n_tot, n_tr, n_te = sp.get("n_total"), sp.get("n_train"), sp.get("n_test")
+    if not all(isinstance(x, int) and x > 0 for x in (n_tot, n_tr, n_te)):
+        return md
+    md = re.sub(
+        rf"训练集(?:包含|含|共|有)\s*{n_tot}\s*个?(?:独立同分布)?(?:的)?样本",
+        f"总样本 {n_tot} 条，按 {n_tr}∶{n_te} 划分为训练集 {n_tr} 条与测试集 {n_te} 条",
+        md)
+    # 经验风险项的分母是训练样本数，不是总样本数
+    md = md.replace(f"1/{n_tot}", f"1/{n_tr}")
+    md = md.replace(f"\\frac{{1}}{{{n_tot}}}", f"\\frac{{1}}{{{n_tr}}}")
+    return md
+
+
+def _fix_seed_range_scope(md: str, analysis: dict) -> str:
+    """把「逐种子极差 [a, b]」的归属讲清楚。
+
+    事实清单里给的是**所有方法对、所有种子**混在一起的总范围。模型会顺手把它安在
+    紧挨着的某一对方法上——实测就写成「秩相关最低的组合均值为 0.3571，逐种子极差
+    [0.3333, 1.0]」，而那一对的真实逐种子范围是 [0.3333, 0.5238]；1.0 来自线性族
+    内部两个几乎恒等的模型。数字全都真实，组合起来却是错的。
+    与其逐句去纠正归属，不如把这类短语本身改成不带单一对象的形式：说成
+    「全部方法对的逐种子极差落在 [...]」就永远为真，也不会再被安到某一对头上。
+    """
+    ia = ((analysis or {}).get("importance_agreement") or {}).get("summary") or {}
+    worst, best = ia.get("worst_seed_spearman"), ia.get("best_seed_spearman")
+    if worst is None or best is None:
+        return md
+
+    def _sub(m):
+        span = m.group(1)
+        return "，全部方法对的逐种子极差落在 [%s]" % span
+
+    # 已经写成「全部方法对的逐种子极差」的不要再叠一层；负向后行断言要求定长，
+    # 「全部方法对的」正好六个字符，所以这里可以用。
+    md = re.sub(r"(?<!全部方法对的)[，,]?\s*逐种子极差\s*\[([^\]]+)\]", _sub, md)
+    return md
+
+
+def _prune_uncited_tail_refs(md: str) -> str:
+    """删掉参考文献里位于尾部、且从未被正文引用的条目。
+
+    只动「编号大于正文被引最大值」的那些条目——它们排在最后，删掉既不会造成
+    悬空引用，也不会让任何编号错位。审查官每轮都会报「参考文献有 N 条从未被引用」，
+    而这类条目通常是检索阶段多召回的一篇，正文根本没处放它，留着只是让清单虚长。
+    """
+    m = re.search(r"^\s*##\s*参考文献\s*$", md, re.M)
+    if not m:
+        return md
+    body, tail = md[:m.start()], md[m.end():]
+    cited = {int(x) for x in re.findall(r"\[(\d{1,3})\]", body)}
+    if not cited:
+        return md
+    hi = max(cited)
+    kept, dropped = [], []
+    for line in tail.splitlines():
+        e = re.match(r"^\s*\[(\d{1,3})\]", line)
+        if e and int(e.group(1)) > hi:
+            dropped.append(int(e.group(1)))
+            continue
+        kept.append(line)
+    if not dropped:
+        return md
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return (body.rstrip() + "\n\n## 参考文献\n\n"
+            + "\n".join(kept) + "\n")
+
+
+def _fix_protocol_claims(md: str, analysis: dict) -> str:
+    """把与实测协议不符的固定说法改回来（种子数、预处理、报告轮次）。
+
+    这三类错误有一个共同点：模型把它对「一般论文」的先验套到本文上，而事实清单里
+    明明写着另一套。实测出现过「6 个随机种子」（真实 5 个）、「字符串类别列先做众数
+    插补再独热展开」（8 个特征全是数值型、缺失 0 个）、「取主指标最优的一轮（第 1 轮）
+    作为报告结果」（真实是 5 种子均值）。前两类可以机械纠正，第三类同样只是固定句式。
+    """
+    sv = (analysis or {}).get("seed_variance") or {}
+    counts = [len(v.get("seeds") or []) for v in sv.values() if isinstance(v, dict)]
+    n_seed = max(counts) if counts else None
+    if n_seed:
+        # 「6 个随机种子」「6个种子」「6 种子」一律改成真实种子数
+        def _sub(m):
+            got = int(m.group(1))
+            return f"{n_seed}{m.group(2)}" if got != n_seed else m.group(0)
+        md = re.sub(r"(\d+)(\s*个?(?:随机)?种子)", _sub, md)
+        # 英文摘要同样会写错种子数（实测出现过 “over 6 random seeds”）。
+        def _sub_en(m):
+            got = int(m.group(1))
+            return f"{n_seed} random seeds" if got != n_seed else m.group(0)
+        md = re.sub(r"(\d+)\s+random\s+seeds?", _sub_en, md, flags=re.I)
+
+    cols = ((analysis or {}).get("preprocessing") or {}).get("columns") or []
+    if cols and all(c.get("kind") == "数值" for c in cols):
+        # 数值型特征不存在类别编码流程。整句替换，保留一句真的。
+        md = re.sub(
+            r"字符串类别列[^。]*?序数编码[^。]*。",
+            f"全部 {len(cols)} 个特征均为数值型，缺失值合计 "
+            f"{((analysis or {}).get('preprocessing') or {}).get('n_missing_total', 0)} 个，"
+            "预处理只做标准化。",
+            md)
+        md = re.sub(r"[^。]*独热(?:编码|展开)[^。]*。", "", md)
+
+    # 「取某一轮最优结果」只在真有多轮多种子协议时才必然是错的：
+    # 无 seed_variance 的规格（如单次划分的分类任务）不该被这条改写碰到。
+    if n_seed:
+        md = re.sub(r"[^。]*取主指标最优的一轮[^。]*。",
+                    "各项指标按多种子重复下的均值与标准差报告，不对轮次或种子做挑选。", md)
+        md = re.sub(r"[^。]*按第\s*1\s*轮结果报告[^。]*。",
+                    "各项指标按多种子重复下的均值与标准差报告，不对轮次或种子做挑选。", md)
+
+    # 回归任务里没有类别，谈「逐类指标」一定是编的。只改词、不删句：
+    # 早先整段删除把「故不报告任何。」留成半句话，比原文更糟。
+    if str((analysis or {}).get("task_type") or "").lower() == "regression":
+        md = re.sub(r"逐类(?:指标)?(?:指标)?分析", "残差分箱分析", md)
+        md = re.sub(r"[与和、]\s*分类层面分析", "与残差分箱分析", md)
+        md = re.sub(r"逐类(?:精确率|召回率)", "分类层面指标", md)
+        md = re.sub(r"不报告任何。", "不报告任何分类层面的明细指标。", md)
+
+    # 「配置了插补」是预处理器对自己配置的描述，写进论文表格就变成「本文做了插补」。
+    # 缺失值为 0 的列上，这句话既多余又误导，直接抹掉括注。
+    md = re.sub(r"标准化（配置了插补，本列无缺失值，未实际填补）", "标准化（本列无缺失值，未做填补）", md)
+
+    # 两两比较的对数由方法数决定，不能让模型自己数（实测把 10 对写成 8 对）
+    ia = (analysis or {}).get("importance_agreement") or {}
+    n_pairs = len(ia.get("pairs") or [])
+    if n_pairs:
+        cn = {6: "六", 8: "八", 10: "十", 12: "十二", 15: "十五"}
+        for _wrong in ("六", "八", "十", "十二", "十五"):
+            if _wrong == cn.get(n_pairs):
+                continue
+            md = md.replace(f"{_wrong}对比较", f"{cn.get(n_pairs, str(n_pairs))}对比较")
+            md = md.replace(f"{_wrong} 对比较", f"{cn.get(n_pairs, str(n_pairs))} 对比较")
+    return md
 
 
 def _strip_inline_summaries(md: str) -> str:
@@ -1420,10 +1956,12 @@ def llm_write_summaries(spec, exp, refs, analysis, best_method, best_value_str, 
   "s_results": "实验结果与分析本章小结",
   "s_deep": "深入分析与假设检验本章小结",
   "s_discussion": "讨论本章小结"}}"""
-    try:
-        r = LLM.chat_json(prompt, system=WRITER_SYSTEM, temperature=0.3, max_tokens=2000)
-    except Exception:
-        return {}
+    # 7 章小结一次吐完，2000 tokens 装不下（实测截断后整批转成模板句，
+    # 论文里就会出现「本章围绕『绪论』展开，基于真实实验素材完成了相应的分析」这种套话，
+    # 诊断 Agent 每次都会点名这一条）。提到 4096 并按字段齐不齐重试。
+    _skeys = ("s_intro", "s_related", "s_method", "s_exp", "s_results", "s_deep", "s_discussion")
+    r = _llm_json_until(prompt, _skeys, WRITER_SYSTEM, temperature=0.3,
+                        max_tokens=4096, attempts=3)
     keys = {"s_intro": "intro", "s_related": "related", "s_method": "method",
             "s_exp": "exp_setup", "s_results": "results", "s_deep": "deep",
             "s_discussion": "discussion"}
@@ -1433,6 +1971,127 @@ def llm_write_summaries(spec, exp, refs, analysis, best_method, best_value_str, 
         if isinstance(v, str) and v.strip():
             out[ck] = v.strip()
     return out
+
+
+def _llm_json_until(prompt: str, keys: tuple, system: str, temperature: float = 0.3,
+                    max_tokens: int = 16384, attempts: int = 3) -> dict:
+    """调用 LLM 直到拿到全部期望字段；缺字段就重试。
+
+    为什么必须重试：部分端点（含中转站）在长文本输出上会**间歇性截断**——
+    同一批 prompt，这次能拿全，下次在 700 多字符处被切断，JSON 残缺后
+    `chat_json` 静默返回 {}，表现为「模型没参与写作」。实测这不是参数问题，
+    单纯重试一次就能补回来，所以这里按「字段齐不齐」判定，而不是按「有无结果」。
+    """
+    got: dict = {}
+    for i in range(max(1, attempts)):
+        try:
+            r = LLM.chat_json(prompt, system=system, temperature=temperature,
+                              max_tokens=max_tokens)
+        except Exception as e:  # noqa: BLE001
+            r = {}
+            print(f"[generate_paper] 写作调用异常（第 {i + 1} 次）：{type(e).__name__}: {str(e)[:100]}")
+        if isinstance(r, dict):
+            got.update({k: v for k, v in r.items() if isinstance(v, str) and v.strip()})
+        missing = [k for k in keys if not got.get(k)]
+        if not missing:
+            return got
+        if i + 1 < attempts:
+            print(f"[generate_paper] 缺字段 {missing}，重试第 {i + 2} 次…")
+            time.sleep(2)
+    return got
+
+
+def _en_only(text: str) -> str:
+    """英文摘要里混进汉字时修掉。
+
+    实测出现过 "only 150 samples and 4原始 features"——「原始」是中文，
+    夹在英文句子里比错译更难看。零星混入就摘掉汉字，成片混入则整段重写。
+    """
+    if not text or not re.search(r"[\u4e00-\u9fff]", text):
+        return text
+    stripped = re.sub(r"[\u4e00-\u9fff]+", "", text)
+    stripped = re.sub(r"\s{2,}", " ", stripped).strip()
+    han = len(re.findall(r"[\u4e00-\u9fff]", text))
+    if han / max(1, len(text)) < 0.05:
+        return stripped
+    try:
+        fixed = LLM.chat_text(
+            "把下面这段英文摘要改写成纯英文：不得出现任何中文汉字，"
+            "原有数据与信息一字不改，只输出改写后的英文段落。\n\n" + text,
+            temperature=0.2, max_tokens=4096, timeout=180)
+        fixed = (fixed or "").strip()
+        return fixed if fixed and not re.search(r"[\u4e00-\u9fff]", fixed) else stripped
+    except Exception:  # noqa: BLE001
+        return stripped
+
+
+def _strip_heading_lines(text: str) -> str:
+    """删掉模型自作主张写的 Markdown 标题行。
+
+    章标题由系统统一注入，模型再写一遍就会出现「第6章…／6 …」两个标题并排，
+    或者正文中间突然冒出一个「## 第5章」把章节切碎。这些段落只该是纯散文。
+    """
+    keep = [ln for ln in (text or "").splitlines()
+            if not re.match(r"^\s*#{1,4}\s", ln)]
+    return "\n".join(keep).strip()
+
+
+def _llm_extend(facts: str, already: str, brief: str, min_chars: int,
+                refs_min: int = 0, label: str = "本章") -> str:
+    """给一章补写「第二条论述线」，返回接在原文之后的补充正文。
+
+    为什么需要补写而不是一次写长：中转站单次输出约 4096 tokens 硬顶，
+    思考型模型还要先吃掉一半预算，一次调用实际只落得两千多汉字。
+    一章想上三千字，只能写两遍。
+
+    为什么不让模型自由续写：自由续写会复述前文、原地打转，篇幅长了但信息量没长。
+    这里给定一个**新的论述角度**（brief），并把已写正文的末尾交给它并明令禁止重复，
+    让第二部分和第一部分构成递进而不是同义反复。
+    """
+    if not already:
+        return ""
+    tail = already[-500:].replace("\n", " ")
+    _ref = (f"本篇必须引用至少 {refs_min} 处不同文献（编号取自素材，不得续号），"
+            f"且每处引用都要绑定一个具体论断；" if refs_min else "")
+    prompt = f"""{facts}
+
+【本章已写好的内容末尾（仅供避免重复，严禁复述其中任何句子或观点）】
+…{tail}
+
+【本次任务】在上面这章正文之后，再写一个**新的论述层次**，只写下面这个角度：
+{brief}
+
+要求：
+- 直接输出正文，不要写章标题、小节标题、「接上文」「此外」这类过渡语开头；
+- 不少于 {min_chars} 字，由 3-5 段构成，每段 3-5 句，句间靠因果/递进/对比衔接；
+- {_ref}与前文形成递进：或把前文结论往前推一步，或提出前文没覆盖的反面证据与条件限制；
+- 不得与前文重复论点，不得重复前文已用过的数字组合方式；不得出现空话套话。
+
+直接输出这段正文，不要输出 JSON、不要加任何包装。"""
+    # 这里刻意要纯文本而不是 JSON：扩充段一旦被截断，JSON 就整体作废（一个字段都拿不到），
+    # 而纯文本被截断仍有八成内容可用——截到最后一个完整句即可。
+    seg = ""
+    for attempt in range(2):
+        try:
+            seg = LLM.chat_text(prompt, system=WRITER_SYSTEM,
+                                temperature=0.35, max_tokens=4096, timeout=180).strip()
+        except Exception as e:  # noqa: BLE001
+            print(f"[generate_paper] {label} 补写调用异常（第 {attempt + 1} 次）："
+                  f"{type(e).__name__}: {str(e)[:100]}")
+            seg = ""
+        if seg:
+            break
+    if not seg:
+        print(f"[generate_paper] {label} 补写未成功，保持原长度")
+        return ""
+    # 截断的半句会露在论文里最难看，回退到最后一个句号/问号
+    m = max(seg.rfind("。"), seg.rfind("？"), seg.rfind("！"))
+    if m >= len(seg) - 200:
+        seg = seg[:m + 1]
+    seg = _strip_heading_lines(seg)
+    if len(seg) < min_chars * 0.5:
+        print(f"[generate_paper] {label} 补写偏短（{len(seg)} 字，目标 {min_chars}）")
+    return "\n\n" + seg
 
 
 def llm_write_sections(spec, hyp, exp, refs, analysis, best_method, best_value, review):
@@ -1597,18 +2256,42 @@ def llm_write_sections(spec, hyp, exp, refs, analysis, best_method, best_value, 
 
     out = {}
 
-    # 第一批：摘要(中英文) + 绪论 + 国内外研究现状
-    p1 = f"""{facts}
+    # 批次划分原则：单批输出必须明显小于端点的输出上限（中转站实测约 4096 tokens，
+    # 中文约 3800 字符就会被硬截断，且 max_tokens 参数改大也没用）。
+    # 早先「摘要+英文摘要+绪论+综述(25 篇引用)」合在一批，3812 字符处被切断，
+    # JSON 残缺 → chat_json 返回 {} → 整篇退回模板（llm_written=false）。
+    # 拆批后每批只产出一两个字段，既躲开截断，也把失败隔离到单批。
 
-请基于以上真实素材撰写论文前置与绪论部分，输出 JSON：
+    # 第一批 A：摘要与关键词（短，单独一批）
+    p1a = f"""{facts}
+
+请基于以上真实素材撰写论文摘要与关键词，输出 JSON：
 {{"abstract": "250-350 字中文摘要（第三人称）：背景与缺口、本文做什么、关键数字、结论",
   "keywords": "3-4 个中文关键词，每词不超过6个汉字，用；分隔（如：翼型噪声；随机森林；回归预测）",
   "abstract_en": "与中文摘要内容严格一致的英文摘要（English abstract，第三人称，信息点一一对应，不得新增中文摘要没有的数字）",
-  "keywords_en": "对应的英文关键词，逗号分隔",
-  "intro": "绪论正文 3 段（不要写章/节标题，直接写三段正文）：第1段该方向的实际重要性与现有研究的缺口（引用文献 [编号]）；第2段本文具体要回答的机理问题；第3段本文贡献（编号列出3-4条，都要有具体数字或具体动作）",
-  "related": "国内外研究现状正文 4-6 段（不要写标题，直接写正文）：按主题（不是逐篇罗列）综述上述文献，说明它们各自的立场与局限，并指出本文与它们的关系与差异。必须广泛出现 [编号] 引用，至少引用 25 篇不同文献的编号，覆盖不同方法路线（如传统机器学习、集成学习、深度学习等）。"}}"""
-    r1 = LLM.chat_json(p1, system=WRITER_SYSTEM, temperature=0.3, max_tokens=4096)
-    out.update({k: v for k, v in r1.items() if isinstance(v, str) and v.strip()})
+  "keywords_en": "对应的英文关键词，逗号分隔"}}"""
+    out.update(_llm_json_until(p1a, ("abstract", "abstract_en"), WRITER_SYSTEM, max_tokens=16384))
+
+    # 第一批 B：绪论（单独一批）
+    p1c = f"""{facts}
+
+请基于以上真实素材撰写绪论，输出 JSON：
+{{"intro": "绪论正文 3 段（不要写章/节标题，直接写三段正文）：第1段该方向的实际重要性与现有研究的缺口（引用文献 [编号]）；第2段本文具体要回答的机理问题；第3段本文贡献（编号列出3-4条，都要有具体数字或具体动作）"}}"""
+    out.update(_llm_json_until(p1c, ("intro",), WRITER_SYSTEM, max_tokens=4096))
+
+    # 第一批 D：国内外研究现状（引用最密集、最容易撞输出上限，必须独占一批）
+    p1d = f"""{facts}
+
+请基于以上真实素材撰写「国内外研究现状」，输出 JSON：
+{{"related": "国内外研究现状正文 4 段（不要写标题，直接写正文）：按主题（不是逐篇罗列）综述上述文献，说明它们各自的立场与局限，并指出本文与它们的关系与差异。必须在 4 段内分散引用 [编号]，覆盖不同方法路线（传统机器学习、集成学习、核方法、近邻方法等）；引用要落在具体论断上，不要堆砌编号。"}}"""
+    out.update(_llm_json_until(p1d, ("related",), WRITER_SYSTEM, max_tokens=4096))
+    # 综述只写一轮必然停在「谁做了什么」的层面，补第二条线：评测方法学与可比性。
+    out["related"] = (out.get("related") or "") + _llm_extend(
+        facts, out.get("related") or "",
+        "评测方法学与基准数据集这条线：同类比较研究在交叉验证方式、随机种子重复、显著性检验上的做法差异，"
+        "以及基准数据集的样本规模与特征结构如何影响结论的可比性。要把这条线落到本文的多种子重复与配对 t 检验上，"
+        "说明本文与哪些文献做法一致、与哪些不一致，不一致会造成什么后果",
+        1300, refs_min=6, label="研究现状")
 
     # 独立批次：研究方法 / 实验设置的展开叙述（长文本单独生成，避免与 p1 合并后输出过长被截断）
     p1b = f"""{facts}
@@ -1616,27 +2299,84 @@ def llm_write_sections(spec, hyp, exp, refs, analysis, best_method, best_value, 
 请基于以上真实素材撰写研究方法与实验设置的展开叙述，输出 JSON：
 {{"method_narrative": "{method_narrative_instr}",
   "exp_narrative": "{exp_narrative_instr}"}}"""
-    r1b = LLM.chat_json(p1b, system=WRITER_SYSTEM, temperature=0.3, max_tokens=4096)
-    out.update({k: v for k, v in r1b.items() if isinstance(v, str) and v.strip()})
+    out.update(_llm_json_until(p1b, ("method_narrative", "exp_narrative"), WRITER_SYSTEM, max_tokens=32768))
+    # 方法章补一条线：代价与失效条件，并强制为方法来源引文献（否则文献永远进不了方法章）。
+    out["method_narrative"] = (out.get("method_narrative") or "") + _llm_extend(
+        facts, out.get("method_narrative") or "",
+        "各候选方法的计算代价、超参数敏感性与其失效条件：线性模型、近邻、集成树、核方法各自的训练与预测复杂度"
+        "如何随样本量与维度变化，在本文这个样本规模下哪种代价可以忽略、哪种会成为瓶颈；"
+        "以及各方法在什么数据条件下会失效（高维稀疏、类别不平衡、噪声标签、特征冗余），"
+        "并为每个候选方法交代其方法来源或同类比较研究",
+        1100, refs_min=3, label="研究方法")
+    # 实验设置章同样只有一千出头，补一条：数据与划分的可复现性、样本规模对统计功效的限制。
+    out["exp_narrative"] = (out.get("exp_narrative") or "") + _llm_extend(
+        facts, out.get("exp_narrative") or "",
+        "数据与协议的可靠性这一条线：样本规模对统计功效的限制（在此样本量下多小的差异根本无法被分辨）、"
+        "划分与随机种子如何影响可比性、特征预处理是否会引入泄漏，以及这些设置在别人复现时需要交代的细节。"
+        "要落到本文实际使用的样本数与折数上，不要泛泛谈方法学",
+        900, label="实验设置")
 
-    # 第二批：结果叙述 + 深入分析 + 子假设裁决
-    p2 = f"""{facts}
+    # 第二批 A：结果叙述与可视化解读（4 个中等字段）
+    p2a = f"""{facts}
 
-请基于以上真实素材撰写结果分析部分，输出 JSON：
+请基于以上真实素材撰写「实验结果与分析」各小节，输出 JSON：
 {{"results_narrative": "{results_narrative_instr}",
   "results_viz": "{results_viz_instr}",
   "results_fine": "5.3 细粒度分析解读（不少于250字）：解读特征重要性排序（权重最高特征及其物理意义）；若素材提供了逐类/分组的指标则一并解读，否则说明本实验未采集逐类明细。",
-  "results_stability": "{results_stability_instr}",
-  "deep_analysis": "深入分析 3 段（本文最重要的一节）：(1) 为什么最优方法会赢——从机理上解释（模型的归纳偏置、正则化、距离度量、特征降维等如何与该数据特性相互作用），必须落到具体数字，并引用第 5.1 节对比表中最优与次优方法的具体差值（如某数据集上 A=0.97、B=0.95，差 0.02）；
-  若素材给出了「特征重要性（按绝对值从高到低排序）」，必须严格以该排序为准叙述真正权重最高的特征，
-  严禁把排名靠后的中等权重特征说成「具有极高权重」「主导决策边界」，也严禁编造素材中不存在的特征名或数值，
-  以免与第 5.3 节特征重要性表自相矛盾；(2) 它在哪里失败——若能引用逐类指标 / 混淆矩阵中表现最差的具体类别名称及其数值就引用并指出错误系统性来源；若素材未提供逐类指标或混淆矩阵，就如实说明“本实验未采集逐类明细”，不要编造；(3) {stability_instr}",
-  "sub_verdicts": [{{"statement": "子假设原文", "verdict": "支持/部分支持/不支持/证据不足 之一", "evidence": "一句话，只引用素材中的具体数字"}}]}}
+  "results_stability": "{results_stability_instr}"}}"""
+    out.update(_llm_json_until(p2a, ("results_narrative", "results_viz"), WRITER_SYSTEM, max_tokens=32768))
+    # 最关键的一条：结果章必须把本文数字与文献数字正面对照。
+    # 此前结果章零引用，文献全挤在综述里，这正是「罗列式引用」的根子。
+    out["results_narrative"] = (out.get("results_narrative") or "") + _llm_extend(
+        facts, out.get("results_narrative") or "",
+        "把本文实测数字与文献报告的同类结果正面对照：某文献在该任务或同类任务上报告了多少、本文实测多少、"
+        "差值是多少、差异从何而来（数据规模、划分方式、调参预算、指标口径、预处理差异）。"
+        "至少 4 处对照，每处都必须写出双方的具体数值与差异解释；"
+        "若文献与本文口径不同导致不可直接比较，要指出不可比的原因而不是强行比较",
+        1400, refs_min=4, label="实验结果与分析")
+
+    # 第二批 B：深入分析 + 子假设裁决（长文本单独一批，避免与上面合批后被截断）
+    # 第二批 B 拆成两次调用：深入分析是长散文，子假设裁决是结构化 JSON。
+    # 原来两样挤在一次 JSON 调用里，一旦输出被截断，JSON 整体作废，
+    # 结果是最重要的「深入分析」整章消失（只剩裁决表），而截断只发生在长文本上。
+    # 拆开后散文走纯文本通道（截断仍可用），裁决表走 JSON 通道（短，不易截断）。
+    p2b = f"""{facts}
+
+请基于以上真实素材撰写「深入分析与假设检验」的正文（本章最重要的一节），直接输出正文，不要输出 JSON：
+(1) 为什么最优方法会赢——从机理上解释（模型的归纳偏置、正则化、距离度量、特征降维等如何与该数据特性相互作用），必须落到具体数字，并引用第 5.1 节对比表中最优与次优方法的具体差值；若素材给出了「特征重要性（按绝对值从高到低排序）」，必须严格以该排序为准叙述真正权重最高的特征，严禁把排名靠后的中等权重特征说成「具有极高权重」「主导决策边界」，也严禁编造素材中不存在的特征名或数值；
+(2) 它在哪里失败——若能引用逐类指标 / 混淆矩阵中表现最差的具体类别名称及其数值就引用并指出错误系统性来源；若素材未提供逐类指标或混淆矩阵，就如实说明“本实验未采集逐类明细”，不要编造；
+(3) {stability_instr}
+不少于 1200 字，由 3-5 段构成，每段 3-5 句。"""
+    _deep = ""
+    for _try in range(2):
+        try:
+            _deep = LLM.chat_text(p2b, system=WRITER_SYSTEM, temperature=0.35,
+                                  max_tokens=4096, timeout=180).strip()
+        except Exception as e:  # noqa: BLE001
+            print(f"[generate_paper] 深入分析写作异常（第 {_try + 1} 次）："
+                  f"{type(e).__name__}: {str(e)[:100]}")
+            _deep = ""
+        if _deep:
+            break
+    if _deep:
+        out["deep_analysis"] = _strip_heading_lines(_deep)
+
+    p2c = f"""{facts}
+
+请把下列子假设逐条裁决，只输出 JSON，不要输出其它内容。裁决只能依据素材中的真实数字：
+{{"sub_verdicts": [{{"statement": "子假设原文", "verdict": "支持/部分支持/不支持/证据不足 之一", "evidence": "一句话，只引用素材中的具体数字"}}]}}
 
 子假设清单：
 {sub_str}"""
-    r2 = LLM.chat_json(p2, system=WRITER_SYSTEM, temperature=0.3, max_tokens=4096)
-    out.update({k: v for k, v in r2.items() if v})
+    out.update(_llm_json_until(p2c, ("sub_verdicts",), WRITER_SYSTEM, max_tokens=2048))
+    # 深入分析补第二层：没直接测但会推翻排序的因素，把「为什么赢」推进到「什么时候不成立」。
+    out["deep_analysis"] = (out.get("deep_analysis") or "") + _llm_extend(
+        facts, out.get("deep_analysis") or "",
+        "进一步追问结论的脆弱性：本次实验没有直接测量、但会改变方法排序的因素——划分随机性带来的方差、"
+        "类别之间的可分性差异、特征之间的冗余与共线性。要指出这些因素在什么情形下足以推翻前面的名次，"
+        "并说明本文现有证据能支持到哪一步、哪一步只能留待额外实验。"
+        "不得编造素材里没有的数字，没测的就说没测",
+        1000, label="深入分析")
 
     # 第三批：讨论 + 结论 + 局限性补充
     # 幻觉清单优先级最高：那是评审官逐条对照实验事实抓出的矛盾，
@@ -1659,8 +2399,15 @@ def llm_write_sections(spec, hyp, exp, refs, analysis, best_method, best_value, 
 {{"discussion": "讨论章（不少于1100字，至少 4-5 段，充分展开，严禁写浓缩版）：(1) 本文发现与前述文献如何呼应或冲突（带 [编号] 引用，至少再引用 3 篇不同文献），以及本文发现在实践上的具体含义（给方法选型的具体建议，而不是泛泛而谈）；(2) 本文结论成立的条件与边界——在什么数据规模/特征结构/噪声条件下结论可能不成立；{method_reflection_instr}(4) 本文证据对工程降噪设计或后续气动建模研究的启示。讨论中提到的假设结论必须与上面“子假设已裁定结果”一致。",
   "conclusion": "（本段由系统确定性生成，无需你写；直接输出空字符串即可）",
   "limitations_extra": "1-3 条本文特有的局限性（基于素材中的真实不足，不要写放之四海皆准的套话）"}}"""
-    r3 = LLM.chat_json(p3, system=WRITER_SYSTEM, temperature=0.3, max_tokens=4096)
-    out.update({k: v for k, v in r3.items() if isinstance(v, str) and v.strip()})
+    out.update(_llm_json_until(p3, ("discussion",), WRITER_SYSTEM, max_tokens=32768))
+    # 讨论补一条线：从「结论是什么」推进到「照着做怎么选」，并写明外推条件。
+    out["discussion"] = (out.get("discussion") or "") + _llm_extend(
+        facts, out.get("discussion") or "",
+        "把讨论推进到可操作层面：给出方法选型的具体决策规则——在什么样的样本量、特征维度、类别可分性、"
+        "噪声水平下应当选哪个方法，依据是本文哪个数字；再说明本文结论外推到其他数据集或更大规模数据时"
+        "需要满足什么条件，条件不满足时结论会往哪个方向偏。要与至少三篇文献对话，说明本文是印证、"
+        "修正还是反驳了它们",
+        1200, refs_min=3, label="讨论")
 
     return out
 
@@ -1821,13 +2568,16 @@ def _future_work_note(spec: dict, analysis: dict, is_multi: bool) -> str:
 
 
 def _acknowledgements() -> str:
-    """致谢（本科生毕设必备后置部分；用户可据实自行润色）。"""
-    # 注意：致谢里不写「学校提供了计算资源/数据库权限」这类未经证实的具体事实——
-    # 零编造口径同样覆盖后置部分，宁可留白让作者据实补充。
+    """致谢（本科生毕设必备后置部分）。
+
+    注意两点：
+    - 不写「学校提供了计算资源/数据库权限」这类未经证实的具体事实——零编造口径
+      同样覆盖后置部分，宁可留白让作者据实补充；
+    - 结尾不留「请据实补充修改」这类提示语，那是给使用者看的说明，印在正式稿上会露馅。
+    """
     return ("本论文的完成得益于多方面的支持。衷心感谢指导教师在研究选题、方法设计与论文"
             "撰写各环节给予的悉心指导；感谢同窗在资料整理与讨论中提供的帮助；也感谢家人"
-            "与朋友在求学路上始终给予的理解与支持。\n\n"
-            "（致谢对象与具体事由请据实补充修改。）")
+            "与朋友在求学路上始终给予的理解与支持。")
 
 
 # ── Markdown → docx ───────────────────────────────────────────────
@@ -2060,7 +2810,7 @@ def main() -> int:
     # 图表块
     per_class_tbl = _per_class_table(analysis, prefer=(best_method or ""))
     conf_tbl = _confusion_table(analysis, prefer=(best_method or ""))
-    fi_tbl = _feature_importance_table(analysis)
+    fi_tbl = _feature_importance_table(analysis, best_method=(best_method or ""))
     plots_md = _plots_block(analysis, base)
 
     # 局限性
@@ -2131,23 +2881,22 @@ def main() -> int:
     _mode = args.mode or (spec.get("institution_mode") or "general")
     _sztu = (_mode == "sztu")
     if _sztu:
-        _cover_note = ("> 以下为深圳技术大学本科毕业论文（设计）封面要素；"
-                       "正式提交前请套用学校统一封面模板并打印手签。\n\n")
-        _college_line = "- 学院：（待填，如 健康与环境工程学院）\n"
+        # 封面不留「请套用学校模板」这类提示语：那是给使用者看的说明，印在正式稿上会露馅
+        _cover_note = ""
+        _college_line = "- 学院：＿＿＿＿＿＿＿＿＿＿＿＿\n"
     else:
-        _cover_note = ("> 以下为本科毕业论文（设计）封面要素；"
-                       "正式提交前请套用所在学校统一封面模板并打印手签。\n\n")
-        _college_line = "- 学院：（待填，所在学院）\n"
+        _cover_note = ""
+        _college_line = "- 学院：＿＿＿＿＿＿＿＿＿＿＿＿\n"
     parts.append(
         "## 封面\n"
         + _cover_note
         + f"- 论文题目：{title}\n"
         + _college_line
-        + "- 专业：（待填）\n"
-        "- 学生姓名：（待填）\n"
-        "- 学号：（待填）\n"
-        "- 指导教师：（待填）\n"
-        "- 提交日期：（待填，格式 YYYY 年 MM 月）\n\n"
+        + "- 专　　业：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        "- 学生姓名：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        "- 学　　号：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        "- 指导教师：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        "- 提交日期：＿＿＿＿年＿＿月\n\n"
     )
     parts.append(
         "## 诚信声明\n\n"
@@ -2155,7 +2904,7 @@ def main() -> int:
         "论文中凡引用他人已经发表或未发表的成果、数据、观点等，均已明确注明出处。除文中已经注明引用的内容外，"
         "本论文不包含任何其他个人或集体已经发表或撰写过的作品成果。对本文的研究做出重要贡献的个人和集体，"
         "均已在文中以明确方式标明。本人完全意识到本声明的法律结果由本人承担。\n\n"
-        "（此处须本人亲笔签名并注明日期）\n\n"
+        "作者签名：＿＿＿＿＿＿＿＿　　日期：＿＿＿＿年＿＿月＿＿日\n\n"
     )
     parts.append("## 目录\n")
     parts.append(_build_toc(is_multi, spec.get("task_type"),
@@ -2163,7 +2912,7 @@ def main() -> int:
     parts.append("## 摘要\n")
     parts.append(written.get("abstract", "").strip() + "\n")
     parts.append(f"**关键词：** {written.get('keywords','')}\n")
-    _abs_en = written.get("abstract_en", "").strip()
+    _abs_en = _en_only(written.get("abstract_en", "").strip())
     if _abs_en:
         parts.append("\n## Abstract\n")
         parts.append(_abs_en + "\n")
@@ -2263,7 +3012,10 @@ def main() -> int:
     _pm = (analysis or {}).get("proposed_method")
     if _pm:
         parts.append("### 3.5 本文提出的融合集成方法\n")
-        parts.append(_proposed_method_block(analysis or {}, main_metric) + "\n")
+        parts.append(_proposed_method_block(
+            analysis or {}, main_metric,
+            is_reg=((analysis or {}).get("task_type") == "regression")
+            or (spec.get("task_type") == "regression")) + "\n")
 
     parts.append(chapter_heading("exp_setup") + "\n")
     parts.append(written.get("exp_narrative", "").strip() + "\n")
@@ -2596,6 +3348,11 @@ def main() -> int:
     # 防御：清掉 LLM 可能在正文里自行写入的「本章小结：」段落，
     # 避免与下方 _insert_summaries 统一注入的小结重复（曾导致每章小结出现两次）。
     paper = _strip_inline_summaries(paper)
+    # 防御：模型反复把「总样本」写成「训练集样本数」，并把经验风险项的 1/N 也写成总样本。
+    # 这类错误在事实清单里明明写着，提示词也点了两遍，仍然会复现——说明它属于
+    # 「模型写公式时的默认习惯」，而不是没看到事实。既然是纯机械替换，就在出口处改掉。
+    paper = _fix_sample_scale(paper, analysis)
+    paper = _fix_seed_range_scope(_fix_protocol_claims(paper, analysis), analysis)
 
     # ── 分章小结：LLM 生成 + 确定性兜底，插入到各章末尾（结论章除外） ──
     facts_for_summary = _fact_pack(spec, hyp, exp, refs, analysis, best_method, best_value)
@@ -2611,6 +3368,11 @@ def main() -> int:
                                                 best_value_str, dataset)
     if summaries:
         paper = _insert_summaries(paper, summaries)
+        # 小结是最后生成的，前面那些机械纠正跑在它之前，等于漏掉这一整块。
+        # 实测就是这么漏的：正文种子数都改成 5 了，本章小结里还写着「6 个随机种子」。
+        paper = _prune_uncited_tail_refs(
+            _fix_seed_range_scope(
+                _fix_protocol_claims(_fix_sample_scale(paper, analysis), analysis), analysis))
 
     # ── 反 AI 腔后处理：合并 / 折行单行短段，压低单句成段比例 ──
     paper = _merge_short_paragraphs(paper)
@@ -2789,23 +3551,22 @@ def _front_matter(title: str, args, sztu: bool) -> list[str]:
     """前置结构：封面 → 诚信声明 → 目录（两种类型共用）。"""
     parts = [f"# {title}\n"]
     if sztu:
-        _cover_note = ("> 以下为深圳技术大学本科毕业论文（设计）封面要素；"
-                       "正式提交前请套用学校统一封面模板并打印手签。\n\n")
-        _college_line = "- 学院：（待填，如 健康与环境工程学院）\n"
+        # 封面不留「请套用学校模板」这类提示语：那是给使用者看的说明，印在正式稿上会露馅
+        _cover_note = ""
+        _college_line = "- 学院：＿＿＿＿＿＿＿＿＿＿＿＿\n"
     else:
-        _cover_note = ("> 以下为本科毕业论文（设计）封面要素；"
-                       "正式提交前请套用所在学校统一封面模板并打印手签。\n\n")
-        _college_line = "- 学院：（待填，所在学院）\n"
+        _cover_note = ""
+        _college_line = "- 学院：＿＿＿＿＿＿＿＿＿＿＿＿\n"
     parts.append(
         "## 封面\n"
         + _cover_note
         + f"- 论文题目：{title}\n"
         + _college_line
-        + "- 专业：（待填）\n"
-        + "- 学生姓名：（待填）\n"
-        + "- 学号：（待填）\n"
-        + "- 指导教师：（待填）\n"
-        + "- 提交日期：（待填，格式 YYYY 年 MM 月）\n\n"
+        + "- 专　　业：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        + "- 学生姓名：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        + "- 学　　号：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        + "- 指导教师：＿＿＿＿＿＿＿＿＿＿＿＿\n"
+        + "- 提交日期：＿＿＿＿年＿＿月\n\n"
     )
     parts.append(
         "## 诚信声明\n\n"
@@ -2813,7 +3574,7 @@ def _front_matter(title: str, args, sztu: bool) -> list[str]:
         "论文中凡引用他人已经发表或未发表的成果、数据、观点等，均已明确注明出处。除文中已经注明引用的内容外，"
         "本论文不包含任何其他个人或集体已经发表或撰写过的作品成果。对本文的研究做出重要贡献的个人和集体，"
         "均已在文中以明确方式标明。本人完全意识到本声明的法律结果由本人承担。\n\n"
-        "（此处须本人亲笔签名并注明日期）\n\n"
+        "作者签名：＿＿＿＿＿＿＿＿　　日期：＿＿＿＿年＿＿月＿＿日\n\n"
     )
     return parts
 

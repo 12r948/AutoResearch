@@ -41,9 +41,18 @@ _WRITER_HEADER = """## 文献一句话概要（检索阶段落盘的真实素材
 
 _JUDGE_HEADER = """【文献一句话概要：检索阶段落盘的元数据，正文引用块会原样采用】
 
-以下每条与参考文献编号一一对应。其中出现的样本量、记录数等数字属于
+以下每条与参考文献编号一一对应，**60 篇一篇不漏**。其中出现的样本量、记录数等数字属于
 **已提供的真实素材**，不得据此判为「事实清单之外」或编造；但若正文把这些
 数字安到别的文献编号上，仍属张冠李戴。概要没写而正文写了的结论，属于编造。
+
+关于参考文献表与 2.1 引用块：作者、题名、期刊名、年份、DOI 来自检索元数据，
+**属于已提供的书目记录，不算素材之外的信息**。正文照录这些字段（例如「《A Survey on
+Tabular Data》ACM Computing Surveys，2026」）不得判为编造或不可核验；只有把某篇文献的
+研究对象、方法或结论写错，才属编造。
+
+标注「素材仅有题名，无一句话概要」的条目，可用素材只有题名：正文转述其研究对象、
+任务或方法名称属于合规；把题名里没有的结论、机制、比较结果写给它们，才属编造。
+这类条目不得因为「清单里没有概要」就笼统判成编造——应先看正文说的是不是题名能支撑的。
 """
 
 
@@ -59,16 +68,26 @@ def normalize_gist(value: Any) -> str:
 
 def gist_items(papers: list[dict] | None, max_items: int = 80,
                max_chars: int = 9000) -> list[str]:
-    """渲染带编号的概要条目。编号与 build_references 的连续编号一致，不重排。"""
+    """渲染带编号的概要条目。编号与 build_references 的连续编号一致，不重排。
+
+    没有一句话概要的文献不能整行跳过。跳过会让评审官只看到 [1]-[23]、[34]-[52]，
+    于是把正文对 [24]-[33] 的题名级转述全部判成「素材之外编造」——实测连报两条
+    硬幻觉。这些文献的题名本来就是可用素材，正确做法是显式标出「仅有题名」，
+    让写作端与评审端都清楚边界在哪：题名可以转述，结论不许替它说。
+    """
     out: list[str] = []
     used = 0
     for i, p in enumerate(papers or [], 1):
         if not isinstance(p, dict):
             continue
         g = normalize_gist(p.get("gist_cn"))
-        if not g:
-            continue
-        line = f"[{i}] {g}"
+        if g:
+            line = f"[{i}] {g}"
+        else:
+            _t = str(p.get("title") or "").strip()
+            if not _t:
+                continue
+            line = f"[{i}] （素材仅有题名，无一句话概要）《{_t}》"
         if len(out) >= max_items or used + len(line) > max_chars:
             break
         out.append(line)

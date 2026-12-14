@@ -126,12 +126,17 @@ def _fallback(md: str) -> dict:
         _gap = BC.quality_gap(md, str(ROOT / "corpus"))
     except Exception:
         _gap = "（范文对标不可用）"
+    # 先算出来再用：f-string 表达式里带反斜杠（r'\[\d+\]'）只有 Python 3.12+ 允许，
+    # 而本机装了依赖的是 3.11，写在一起会让整个模块在 3.11 上直接 SyntaxError。
+    _n_cites = len(re.findall(r"\[\d+\]", md))
     return {
-        "verdict": "未完成文本诊断（网关不可用）",
-        "overall": "本次网关不可用，模型没有通读全文，因此不给出整体质量判断。"
+        "verdict": "未完成通读诊断（模型输出被截断或不可用）",
+        "overall": "本次没有模型通读全文，因此**不给出整体质量判断**。"
                    f"下面只列能确定性数出的事实：共 {len(chapters)} 个二级章节、"
-                   f"正文引用 {len(re.findall(r'\[\d+\]', md))} 处。"
-                   "请在网关恢复后重跑本步骤，才能得到逐章问题与具体改法。",
+                   f"正文引用 {_n_cites} 处。"
+                   "注意：问题条数为 0 只表示「没有检出篇幅过短的章节」，"
+                   "**不代表这篇论文没有问题**——语义层的论证、证据运用、文献运用都没有被审过。"
+                   "请在模型通道恢复后重跑本步骤（step --name review），才能得到逐章问题与具体改法。",
         "strengths": [], "chapters": [], "cross_cutting": thin,
         "top_actions": [{"id": p["id"], "priority": i, "action": p["how"],
                          "where": "", "why": p["why"]}
@@ -162,16 +167,26 @@ def run(paper_path, out_dir=None, verdict: dict | None = None) -> dict:
     review = None
     if LLM.available():
         full = PROMPT + reference + hints + "\n\n【论文全文】\n" + md
-        tight = ("\n\n⚠️ 上一次输出不是合法 JSON。请只输出一个 JSON 对象，不要解释、"
-                 "不要 markdown 代码块；每章最多 2 条 problems，top_actions 最多 6 条，"
-                 "每条文字不超过 100 字。")
-        for i in range(2):
+        # 诊断要吐整篇 8 章的 problems，输出本来就长；中转站单次输出约 4096 tokens
+        # 就会被硬截断（max_tokens 参数改大也没用），所以靠「逐次收紧 + 多次重试」兜住。
+        # 之前只给 3600/4000 且只重试 2 次，实测两轮都截断，最后退化成
+        # 「未完成文本诊断 | 0 处问题」——那句 0 是假的，会误导人以为论文没问题。
+        tights = (
+            "",
+            ("\n\n⚠️ 上一次输出不是合法 JSON。请只输出一个 JSON 对象，不要解释、"
+             "不要 markdown 代码块；每章最多 2 条 problems，top_actions 最多 6 条，"
+             "每条文字不超过 100 字。"),
+            ("\n\n⚠️ 上一次输出仍被截断。这次务必压缩：每章最多 1 条 problems，"
+             "只保留最严重的问题；cross_cutting 最多 2 条；top_actions 最多 4 条；"
+             "每条文字不超过 60 字。"),
+        )
+        for i, tight in enumerate(tights):
             try:
-                obj = LLM.chat_json(full + (tight if i else ""),
+                obj = LLM.chat_json(full + tight,
                                     system=LLM.FACT_FIRST_SYSTEM,
                                     temperature=0.25,
-                                    max_tokens=(3600 if i == 0 else 4000))
-            except Exception:
+                                    max_tokens=16384)
+            except Exception:  # noqa: BLE001
                 obj = {}
             if isinstance(obj, dict) and obj.get("overall"):
                 review = obj

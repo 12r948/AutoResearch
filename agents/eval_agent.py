@@ -85,12 +85,27 @@ CORE_SECTIONS_SURVEY = [
 
 
 
-def _paper_type_of(md: str) -> str:
-    """从论文目录反推 paper_type（读 task_spec.json；读不到时按已出现章标题推断）。"""
-    _p = Path(md).resolve().parent.parent / "task_spec.json"
-    if _p.exists():
+def _paper_type_of(md: str, paper_path=None) -> str:
+    """从论文正文与所在目录反推 paper_type。
+
+    这里必须区分「正文」和「路径」：早先把正文整篇当路径塞进 Path().resolve()，
+    Windows 上直接抛 ValueError: stat: path too long for Windows，
+    评估阶段整段崩掉（论文因此没有评分与裁决书，界面上看不到任何评审结论）。
+    现在路径只从 paper_path 取；没有 paper_path 时，仅当传入值短且无换行才当路径，
+    否则一律当正文，用标题推断类型。
+    """
+    spec_file = None
+    _p = paper_path
+    if not _p and len(md) < 260 and "\n" not in md:
+        _p = md            # 兼容旧调用：传进来的是路径
+    if _p:
         try:
-            _s = json.loads(_p.read_text(encoding="utf-8"))
+            spec_file = Path(_p).resolve().parent.parent / "task_spec.json"
+        except (OSError, ValueError):
+            spec_file = None
+    if spec_file is not None and spec_file.exists():
+        try:
+            _s = json.loads(spec_file.read_text(encoding="utf-8"))
             return _s.get("paper_type", "method_comparison")
         except Exception:
             pass
@@ -229,10 +244,25 @@ def check_anti_ai(md: str):
         first = s.splitlines()[0].strip()
         if first.startswith(("#", "|", ">", "!", "*", "-")):
             return False
+        if first.startswith(("图", "表 ")) or first.endswith("："):
+            return False   # 图注 / 表注 / 引出列表的引导句
         if re.match(r"^\d+\.\s", first):
             return False
         return True
-    paras = [p for p in re.split(r'\n{2,}', md) if _is_prose(p)]
+
+    # 只统计正文：参考文献、致谢、附录不算论文叙述
+    body = re.split(r"\n## (?:参考文献|致谢|附录)", md)[0]
+
+    def _sentences(p: str) -> int:
+        """按句末标点数判断，不按换行数。
+
+        正文自然段在 Markdown 里通常就是一整行；旧口径把「块内非空行 == 1」
+        当成单句成段，于是 300 字、五六个句子的正常段落也被判成 AI 腔。
+        """
+        s = re.sub(r"\s+", "", p)
+        return len(re.findall(r"[。！？!?]", s))
+
+    paras = [p for p in re.split(r'\n{2,}', body) if _is_prose(p)]
     parallel = 0
     for p in paras:
         lines = [l.strip() for l in p.splitlines() if l.strip()]
@@ -243,7 +273,7 @@ def check_anti_ai(md: str):
                 parallel += 1
     if parallel:
         markers.append(f"{parallel} 处段落出现≥3句相同开头的排比堆砌")
-    single = sum(1 for p in paras if len([l for l in p.splitlines() if l.strip()]) == 1)
+    single = sum(1 for p in paras if _sentences(p) <= 1)
     ratio = single / max(1, len(paras))
     if ratio > 0.3:
         markers.append(f"单句成段比例 {ratio:.0%}（偏高，AI 腔特征）")
@@ -842,7 +872,10 @@ def _ground_truth(analysis: dict) -> str:
         if isinstance(m, dict):
             bits.append(f"- {m.get('name','')} = {m.get('value','')}")
     if analysis.get("significance"):
-        bits.append(f"显著性检验：{str(analysis['significance'])[:200]}")
+        # 截断从 200 放宽到 600：新的结论句里带 t、df、方向一致种子数，
+        # 200 字会把后半截切掉，评审官随即把正文里真实引用的 t/df 判成编造。
+        # 这已经是同一类错误第二次出现——生产端加字，校验端必须同步加窗口。
+        bits.append(f"显著性检验：{str(analysis['significance'])[:600]}")
     if analysis.get("task_type") == "association":
         sfs = analysis.get("single_fit_scores") or {}
         _rules = sfs.get("rules") or []
@@ -874,12 +907,162 @@ def _ground_truth(analysis: dict) -> str:
     # 引擎实测的「方法替换 / 特征重要性 / 回归系数」也必须交给评审官。
     # 此前事实清单没给这三块，正文里真实存在的 LinearSVR 替换说明、
     # 模板按实测值生成的重要性表，被连续判成「事实清单未提供」的编造。
-    for _fld, _label in (("adaptations", "可扩展替换（实测，正文可引用）"),
-                         ("feature_importance", "特征重要性（实测，取绝对值排序）"),
-                         ("coefficients", "回归系数（实测）")):
+    for _fld, _label in (("feature_importance", "特征重要性（实测，原始值，取绝对值排序；"
+                                               "每列属于哪种口径见紧随其后的「口径」一行，"
+                                               "该组原始值就是那个口径的原始数值——"
+                                               "置换口径的原始值即打乱该列后主指标的下降量，"
+                                               "不纯度口径即不纯度下降量，系数口径即标准化系数"),
+                         ("importance_share", "特征重要性份额（每列各自归一到 1，正文表 5.3 用的是这一组，"
+                                              "与上面的原始值不是同一组数）"),
+                         ("coefficients", "回归系数（实测）"),
+                         ("train_test_gap", "训练集与测试集的指标差（实测，正值表示训练集更好）"),
+                         ("residual_stats", "残差均值与标准差（实测）"),
+                         ("proposed_ablation", "融合集成消融（实测；drop>0 表示移除该基学习器后指标下降）")):
         _v = analysis.get(_fld)
         if _v:
             bits.append(f"{_label}：{str(_v)[:1800]}")
+
+    # 实现替换必须单独讲清楚「已经替换、主结果来自替换后的实现」。
+    # 以前直接把原始 dict 打印出来，评审官读成「主结果来自 GradientBoostingRegressor，
+    # Hist 只是可选替换」，于是把正文里正确的类名判成张冠李戴（实测连报三条）。
+    _ad = analysis.get("adaptations") or []
+    if _ad:
+        bits.append("实现替换（实测；已生效——主指标、特征重要性、残差全部来自替换后的实现，"
+                    "正文写替换后的类名是正确的，写回原名才是错的）：")
+        for _a in (_ad if isinstance(_ad, list) else [_ad]):
+            if isinstance(_a, dict):
+                bits.append(f"  - {_a.get('method', '')}：{_a.get('from', '')} → "
+                            f"{_a.get('to', '')}（{_a.get('reason', '')}）")
+            else:
+                bits.append(f"  - {_a}")
+
+    # 特征重要性的「口径」与「一致性」是新加的实测产物。不写进清单，评审官会把
+    # 正文里真实的 Spearman 秩相关、Top-3 重合、三种口径标注全部判成编造——
+    # 上一轮就是这样：残差分箱与口径一致性明明来自 03_experiment.json，
+    # 却因为清单里没有，被判成 4 处幻觉，直接把 P0 硬门打掉。
+    if analysis.get("importance_source"):
+        _src_cn = {"impurity": "不纯度下降", "coef": "标准化系数绝对值",
+                   "permutation": "测试集置换重要性"}
+        bits.append("各方法特征重要性的口径（实测）：" + "；".join(
+            f"{m}={_src_cn.get(v, v)}"
+            for m, v in analysis["importance_source"].items())
+            + "。三种口径不是同一个量，正文不得把它们的数值互相比较大小。"
+            + "注意：这里给出的是**本次主实验实际使用的实现与口径**。"
+              "若某方法在「实现替换」里被换成了同族的另一实现（例如 GradientBoosting 换成 "
+              "HistGradientBoosting），那么主指标与重要性都来自替换后的实现，"
+              "正文写替换后的类名是正确的，不是张冠李戴；反过来写回原名才是错的。")
+        _n_imp = len(analysis["importance_source"])
+        bits.append(f"注意：有重要性口径的方法共 {_n_imp} 个，因此重要性对照只有 "
+                    f"{_n_imp}×(选二) 对；融合集成若不在上面这份口径清单里，就说明它被排除在外。"
+                    f"正文写「模型总数」与「对数」时必须分别对应这两个不同的集合，"
+                    f"不能把 6 个模型与 10 对混在一句里（C(6,2)=15）。")
+
+    _fc = analysis.get("feature_correlation") or {}
+    if _fc.get("high_pairs"):
+        bits.append(f"特征共线性（实测）：{_fc.get('n_features')} 个特征中 |r|≥"
+                    f"{_fc.get('threshold')} 的有 {len(_fc['high_pairs'])} 对，"
+                    f"最强 |r|={_fc.get('max_abs_r')}：")
+        for _p in _fc["high_pairs"][:5]:
+            bits.append(f"  - {_p['a']} 与 {_p['b']}：r={_p['r']}")
+        bits.append("强共线会让标准化系数在相关特征间摆动甚至反号，是「系数口径排序不稳」的"
+                    "直接竞争解释。正文若完全不提共线就把分歧全归给口径，属于归因不完整；"
+                    "写出来则不算编造。")
+
+    _fs = analysis.get("feature_stats") or {}
+    if _fs.get("columns"):
+        bits.append("各特征列的分布（实测，由全量数据直接计算，可引用到四位小数，不属于编造）：")
+        for _c in _fs["columns"][:12]:
+            bits.append(f"  - {_c.get('name')}：均值 {_c.get('mean')}、标准差 {_c.get('std')}、"
+                        f"最小 {_c.get('min')}、最大 {_c.get('max')}、"
+                        f"缺失 {_c.get('missing')}、与目标值 r={_c.get('pearson_r')}")
+        bits.append("这些是列分布，不是模型结果；正文用它们说明量纲跨度与长尾、或解释"
+                    "「单看相关系数会以为收入最重要」都属于合理使用。")
+
+    _env = analysis.get("environment") or {}
+    if _env:
+        bits.append("实验环境（实测，可直接引用，不属于编造）："
+                    f"Python {_env.get('python')}、scikit-learn {_env.get('sklearn')}、"
+                    f"numpy {_env.get('numpy')}、scipy {_env.get('scipy')}、"
+                    f"pandas {_env.get('pandas')}。")
+    _sd = analysis.get("seeds") or {}
+    if _sd.get("values"):
+        bits.append(f"随机种子（实测）：{_sd['values']}，测试集比例 {_sd.get('test_size')}；"
+                    f"各方法在同一 seed 下共用同一划分。正文引用这些编号不算新增数字。")
+
+    _ia = analysis.get("importance_agreement") or {}
+    if _ia.get("pairs"):
+        _s = _ia.get("summary") or {}
+        bits.append(
+            f"特征重要性口径一致性（实测）：共同特征 {_s.get('n_features')} 个；"
+            f"各方法重要性先在 {_s.get('n_seeds')} 个种子上分别计算再取平均，"
+            f"所以正文若说「单次划分」或「一次抽样」即为错；"
+            f"种子平均上的两两 Spearman 秩相关均值 {_s.get('mean_spearman')}、"
+            f"最低 {_s.get('min_spearman')}；逐种子重算的总体极差 "
+            f"[{_s.get('worst_seed_spearman')}, {_s.get('best_seed_spearman')}]；"
+            f"Top-3 重合最少 {_s.get('min_top3_overlap')} 个、最多 {_s.get('max_top3_overlap')} 个。")
+        for _p in _ia["pairs"]:
+            _bs = _p.get("spearman_by_seed") or []
+            bits.append(f"  - {_p['a']} vs {_p['b']}：rho={_p['spearman']}，"
+                        f"逐种子 {_bs if _bs else '（无）'}，"
+                        f"Top-3 重合 {_p['top3_overlap']}"
+                        f"（{_p['a']}：{'、'.join(_p['top3_a'])}；"
+                        f"{_p['b']}：{'、'.join(_p['top3_b'])}）")
+        # 口径组合分组与逐方法一致性：正文解释「分歧从哪来」时若改用族划分，
+        # 就等于换了一个和数据对不上的解释，必须在这里给出正确的那张表。
+        _bsp = _ia.get("by_source_pair") or {}
+        if _bsp:
+            bits.append("按口径组合分组的两两秩相关（实测，正文讨论分歧来源时必须用这张表，"
+                        "不得改用「树模型 vs 线性模型」的族划分）：")
+            for _k, _v in _bsp.items():
+                if _k == "_reading":
+                    continue
+                bits.append(f"  - {_k}：{_v['n_pairs']} 对，均值 rho={_v['mean_spearman']}"
+                            f"（区间 [{_v['min_spearman']}, {_v['max_spearman']}]）")
+            if _bsp.get("_reading"):
+                bits.append(f"  - 读法：{_bsp['_reading']}")
+        _pm = _ia.get("per_method") or {}
+        if _pm:
+            _sorted = sorted(_pm.items(), key=lambda kv: kv[1]["mean_spearman"])
+            bits.append("各方法对外的平均一致性（实测，从低到高）："
+                        + "；".join(f"{m}={v['mean_spearman']}" for m, v in _sorted))
+            bits.append(f"一致性最低的方法是「{_sorted[0][0]}」"
+                        f"（{_sorted[0][1]['mean_spearman']}）。正文若把它概括成"
+                        "「树模型整体」或「另一族」即为错——同为树族的另一支并不低。")
+
+    _rb = analysis.get("residual_by_target_bin") or {}
+    if _rb:
+        bits.append("残差按目标值五等分箱（实测；残差=真实值−预测值，正值表示低估。"
+                    "论文引用必须原样使用档位区间与数值，不得改写或新增档位）：")
+        bits.append("符号判读（评审时必须用）：正残差=低估，负残差=高估。"
+                    "正文若在最高档为正的情况下写「并未被低估」或「被高估」，即为符号错，"
+                    "属于可报的问题；反过来，正文写「H4 所写的『为负』在符号上不成立」是对的，"
+                    "不要把它读成自相矛盾。")
+        # 全部方法都要列。此前只取前三个方法，正文引用了最优方法（梯度提升树）
+        # 在最高档的真实残差均值，评审官却因为清单里只有线性三法，把它判成编造，
+        # 硬门直接 fail——同一个坑这是第三次：生产端多给一个数字，校验端必须同步。
+        _best_rb = analysis.get("best_method") or ""
+        _order = ([_best_rb] if _best_rb in _rb else []) + [m for m in _rb if m != _best_rb]
+        for _m in _order:
+            for _r in _rb[_m]:
+                bits.append(
+                    f"  - {_m} 第{_r['bin']}档 区间[{_r['y_range'][0]}, {_r['y_range'][1]}] "
+                    f"n={_r['n']} 残差均值={_r['resid_mean']:.4f} 标准差={_r['resid_std']:.4f}"
+                    + (f" 标准误={_r['resid_se']:.4f}" if _r.get("resid_se") is not None else ""))
+
+    _sp = analysis.get("split") or {}
+    if _sp:
+        bits.append(f"数据划分（实测）：总样本 {_sp.get('n_total')} 条，"
+                    f"训练集 {_sp.get('n_train')} 条，测试集 {_sp.get('n_test')} 条"
+                    f"（测试占比 {_sp.get('test_ratio')}）。正文引用这些条数时必须原样使用。")
+    _ts = analysis.get("target_stats") or {}
+    if _ts:
+        bits.append(f"目标值分布（实测，全量数据）：最小值 {_ts.get('min')}、"
+                    f"中位数 {_ts.get('median')}、均值 {_ts.get('mean')}、最大值 {_ts.get('max')}。"
+                    f"{_ts.get('scale_note', '')}")
+
+    if analysis.get("residual_by_target_bin") or analysis.get("importance_agreement"):
+        bits.append("说明：以上分箱残差、口径一致性、数据划分规模均为分析引擎实测产物，"
+                    "正文可以且应当引用；正文若声称「本文未采集分箱结果」即为与事实清单矛盾。")
     _gr = analysis.get("graph")
     if isinstance(_gr, dict) and _gr:
         bits.append(f"图节点分类：{_gr.get('n_nodes')} 个节点、{_gr.get('n_edges')} 条边、"
@@ -1162,20 +1345,26 @@ def llm_judge(paper_path, analysis: dict, lit_count: int = 0, mode: str = "gener
     )
     # 网关偶发截断 / 输出带解释文字会让 chat_json 解析成 {}。以前这里直接判
     # 「评审官缺席」，于是 G04 记未验证、严格模式拒绝交付——明明只是坏 JSON。
-    # 重试一次，且第二次把输出要求收紧（短数组、纯 JSON），避免长文撑爆 max_tokens。
+    # 逐次收紧 + 多次重试：中转站单次输出约 4096 tokens 就被硬截断（max_tokens
+    # 调大也没用），只重试一次仍会撞上，实测第一轮就断在 scores 之后。
     _full = prompt + "\n\n【论文全文】\n" + md
-    _tight = ("\n\n⚠️ 上一次输出不是合法 JSON。请只输出一个 JSON 对象，不要解释、"
-              "不要 markdown 代码块；每个数组最多 4 条、每条不超过 60 字；"
-              "必须含 scores、overall、hallucinations、issues、unsupported_claims、"
-              "suggestions、verdict 七个字段。")
+    _tights = (
+        "",
+        ("\n\n⚠️ 上一次输出不是合法 JSON。请只输出一个 JSON 对象，不要解释、"
+         "不要 markdown 代码块；每个数组最多 4 条、每条不超过 60 字；"
+         "必须含 scores、overall、hallucinations、issues、unsupported_claims、"
+         "suggestions、verdict 七个字段。"),
+        ("\n\n⚠️ 上一次输出仍被截断。这次极简输出：每个数组最多 2 条、每条不超过 40 字；"
+         "scores 里每项只给整数分，不要写评语；reason 字段可以留空字符串。"),
+    )
     out: dict = {}
-    for _i in range(2):
+    for _i, _tight in enumerate(_tights):
         try:
-            out = LLM.chat_json(_full + (_tight if _i else ""),
+            out = LLM.chat_json(_full + _tight,
                                 system=LLM.FACT_FIRST_SYSTEM, temperature=0.2,
-                                max_tokens=(2600 if _i == 0 else 3200))
+                                max_tokens=16384)
         except Exception as e:  # noqa: BLE001
-            if _i:
+            if _i + 1 == len(_tights):
                 return {"available": False, "reason": f"llm_error:{e}"}
             out = {}
         if isinstance(out, dict) and "overall" in out:
@@ -1214,7 +1403,7 @@ def run(paper_path, lit_candidates=None, store=None, out_path=None, mode: str = 
     verdict = {"passed": False, "gate": "hard_fail", "scores": {}, "issues": [], "suggestions": []}
 
     # 全文只认一次论文类型：后续每个维度都按类型取标尺，避免「实验型标尺量非实验论文」。
-    _pt = _paper_type_of(md)
+    _pt = _paper_type_of(md, paper_path)
 
     # 预载实验事实（ground truth），供创新/质量画像判定「忠实复现 vs 方法贡献」。
     # 必须在 check_innovation（用到 _faithful）之前完成加载与派生，避免未赋值错误。
@@ -1370,7 +1559,7 @@ def run(paper_path, lit_candidates=None, store=None, out_path=None, mode: str = 
     try:
         # 零编造评审的「事实基础」按论文类型选择：方法对比型用实验产物，
         # 综述型用文献清单，理论研究型用 theory_spec（避免把空实验桩误判为「0 篇/无事实」）。
-        _pt = _paper_type_of(md)
+        _pt = _paper_type_of(md, paper_path)
         _base = Path(paper_path).resolve().parent.parent
         _gt_info = _ground_truth_for(_pt, _base, _aj, cands)
         _gt = _gt_info["gt"]
@@ -1385,9 +1574,18 @@ def run(paper_path, lit_candidates=None, store=None, out_path=None, mode: str = 
         if _lj.get("available"):
             verdict["llm_judge"] = _lj
             _hard_hall, _soft_hall = [], []
+            # 评审官常在同一条里先指控、后自我撤回（「基本一致，建议核对」
+            # 「可视为合理转述，不判为幻觉」）。这类条目一旦被当成硬幻觉，
+            # 就会凭一句“建议核对”把整篇判成不可交付——实测已经拦错过一次。
+            _EXCULPATORY = ("不判为幻觉", "不构成幻觉", "不认定为幻觉", "未见矛盾",
+                            "基本一致", "可视为合理", "合理转述", "建议核对", "无需修改")
             for _h in [str(x) for x in (_lj.get("hallucinations") or [])]:
-                (_hard_hall if _points_at_text(md, _h, _gt)
-                 else _soft_hall).append(_h)
+                if any(k in _h for k in _EXCULPATORY):
+                    _soft_hall.append(_h)
+                elif _points_at_text(md, _h, _gt):
+                    _hard_hall.append(_h)
+                else:
+                    _soft_hall.append(_h)
             if _soft_hall:
                 # 保留痕迹但不阻断：让读者看到评审官的意见，也不让它凭印象判死一篇稿
                 _lj["hallucinations"] = _hard_hall

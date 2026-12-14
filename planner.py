@@ -89,7 +89,7 @@ def _llm_json(client, model, extra, prompt, temperature=0.2):
     from engine.llm_client import create_chat
     r = create_chat(client, model, extra,
                     [{"role": "user", "content": prompt}],
-                    temperature=temperature, max_tokens=4096, timeout=60)
+                    temperature=temperature, max_tokens=12288, timeout=240)
     text = r.choices[0].message.content or ""
     return _extract_json(text)
 
