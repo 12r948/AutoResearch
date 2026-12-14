@@ -209,10 +209,11 @@ def fetch_openalex(query: str, max_results: int = 10, timeout: int = 30,
     raise RuntimeError(f"OpenAlex 检索失败（已重试 {max_retries} 次）：{last!r}")
 
 
-# ── Semantic Scholar 源（可选，默认关闭） ──
+# ── Semantic Scholar 源（默认启用，可被 LIT_SOURCES 排除） ──
 # 覆盖带期刊/会议元数据的正式论文 + 引用量，弥补「基本是预印本」的短板，进一步「扩大范围」。
-# 该 API 公共端点限流较严（无 Key 约 1 req/10s），故默认不启用；设置环境变量
-# AUTORESEARCH_USE_SEMSCHOLAR=1 才接入。失败时静默跳过，绝不拖垮主流程。
+# 该 API 公共端点限流较严（无 Key 约 1 req/10s），高频检索会回 429；接入与否由
+# literature_gather_agent.enabled_sources() 决定（默认六源全开，想去掉就设
+# LIT_SOURCES=crossref,arxiv,openalex,europepmc,local）。失败时静默跳过，绝不拖垮主流程。
 SEMANTIC_SCHOLAR = "https://api.semanticscholar.org/graph/v1/paper/search"
 
 
