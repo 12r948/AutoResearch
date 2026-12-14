@@ -570,6 +570,7 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
   <div class="app-shell" id="appShell">
     <aside class="sidebar" aria-label="导航">
       <div class="brand-row">
+        <a href="/collab" style="font-size:11px;color:var(--accent,#0f6e56);text-decoration:none;margin-bottom:6px">→ 科研助理 · 先聊后干</a>
         <div class="brand-mark"><svg><use href="#i-paper"/></svg></div>
         <div class="brand-name">Paper<span class="brand-suffix">autoresearch</span></div>
         <button class="icon-button" id="collapseLeft" title="折叠导航" aria-label="折叠导航"><svg><use href="#i-panels"/></svg></button>
@@ -979,6 +980,7 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
      服务端 /api/run 接受 api_key + base_url + model + extra_body + param_style，
      且只有填了 Key 才会把这四项注入子进程环境（否则回退服务端 .env）。 */
   const PROVIDERS = {
+    zeoapi:      { label: "ZeoAPI 中转（实验室）", base: "https://www.zeoapi.com/v1", model: "deepseek-v4-flash", extra: "{}" },
     sztu:        { label: "学校网关 · DeepSeek-V4-Pro", base: "https://apiai.sztu.edu.cn/v1", model: "deepseek-v4-pro", extra: '{"chat_template_kwargs":{"thinking":false}}' },
     openai:      { label: "OpenAI · GPT", base: "https://api.openai.com/v1", model: "gpt-4o-mini", extra: "{}" },
     deepseek:    { label: "DeepSeek 官方", base: "https://api.deepseek.com/v1", model: "deepseek-chat", extra: "{}" },
@@ -990,13 +992,13 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
     ollama:      { label: "本地 Ollama / 自建服务", base: "http://127.0.0.1:11434/v1", model: "qwen2.5", extra: "{}" },
     custom:      { label: "自定义…", base: "", model: "", extra: "{}" }
   };
-  const PROVIDER_ORDER = ["sztu", "openai", "deepseek", "kimi", "gemini", "qwen", "zhipu", "siliconflow", "ollama", "custom"];
+  const PROVIDER_ORDER = ["zeoapi", "sztu", "openai", "deepseek", "kimi", "gemini", "qwen", "zhipu", "siliconflow", "ollama", "custom"];
 
   const DEFAULTS = {
-    provider: "sztu",
-    baseUrl: "https://apiai.sztu.edu.cn/v1",
-    model: "deepseek-v4-pro",
-    extraBody: '{"chat_template_kwargs":{"thinking":false}}',
+    provider: "zeoapi",
+    baseUrl: "https://www.zeoapi.com/v1",
+    model: "deepseek-v4-flash",
+    extraBody: "{}",
     paramStyle: "auto",
     apiKey: "",
     accent: "#2e7d5b",

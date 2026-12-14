@@ -357,6 +357,12 @@ class Handler(BaseHTTPRequestHandler):
                        {"Cache-Control": "no-store"})
             return
 
+        if path == "/collab" or path == "/collab.html":
+            html = (ROOT / "web" / "collab.html").read_text(encoding="utf-8")
+            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8",
+                       {"Cache-Control": "no-store"})
+            return
+
         if path == "/favicon.ico":
             self._send(204, b"")
             return
@@ -365,12 +371,74 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "root": str(ROOT), "tasks": len(TASKS)})
             return
 
+        # 协作会话：查看状态 / 列出会话 / 读计划正文
+        if path == "/api/session/list":
+            from engine import assistant as AS
+            self._json({"sessions": AS.list_sessions()})
+            return
+        if path == "/api/session/status" and "id" in qs:
+            from engine import assistant as AS
+            self._json(AS.status(qs["id"][0]))
+            return
+        if path == "/api/session/plan" and "id" in qs:
+            from engine import assistant as AS
+            sid = qs["id"][0]
+            p = AS._dir(sid) / "plan.md"
+            if not p.exists():
+                self._json({"error": "还没有计划"}, 404)
+                return
+            self._send(200, p.read_text(encoding="utf-8").encode("utf-8"),
+                       "text/markdown; charset=utf-8")
+            return
+
         if path == "/api/recent":
             try:
                 n = int(qs.get("limit", ["9"])[0])
             except Exception:  # noqa: BLE001
                 n = 9
             self._json({"runs": _recent_runs(max(1, min(30, n)))})
+            return
+
+        # 审查官：读已有结论（不重复调模型），没有结论时只跑确定性预检
+        if path == "/api/review" and "dir" in qs:
+            from engine import reviewer as RV
+            d = self._safe_dir(qs["dir"][0])
+            if d is None:
+                self._json({"error": "目录不存在或不在工程内"}, 404)
+                return
+            cached = d / "08_review.json"
+            if cached.exists():
+                self._json(json.loads(cached.read_text(encoding="utf-8")))
+            else:
+                self._json(RV.review(d, use_llm=False))
+            return
+
+        # 目标：单个 / 列表
+        if path == "/api/goal/list":
+            from engine import goal as GL
+            self._json({"goals": GL.list_goals()})
+            return
+        if path == "/api/goal" and "id" in qs:
+            from engine import goal as GL
+            g = GL.get(qs["id"][0])
+            self._json(g if g else {"error": "目标不存在"}, 200 if g else 404)
+            return
+
+        # 产物清单：右侧面板用，只列文件名与大小，不读内容
+        if path == "/api/artifacts" and "dir" in qs:
+            d = self._safe_dir(qs["dir"][0])
+            if d is None:
+                self._json({"error": "目录不存在或不在工程内"}, 404)
+                return
+            items = []
+            for f in sorted(d.rglob("*")):
+                if not f.is_file() or "__pycache__" in str(f):
+                    continue
+                rel = f.relative_to(d).as_posix()
+                if rel.count("/") > 1 and not rel.startswith("06_paper"):
+                    continue
+                items.append({"path": rel, "size": f.stat().st_size})
+            self._json({"dir": d.name, "artifacts": items[:120]})
             return
 
         if path == "/api/lit-choices" and "dir" in qs:
@@ -391,6 +459,9 @@ class Handler(BaseHTTPRequestHandler):
                     "log": log,
                     "out_dir": t.get("out_dir"),
                     "error": t.get("error"),
+                    # 退出码要带出来：先前只报 status=failed 却不说为什么，
+                    # 排查时只能靠猜子进程到底死在哪一步。
+                    "returncode": t.get("returncode"),
                 }
             self._json(payload)
             return
@@ -468,7 +539,145 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
 
+    def _post_review_run(self):
+        """跑一次完整审查（确定性预检 + 模型出证），结果落 08_review.json。"""
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            data = {}
+        d = self._safe_dir(str(data.get("dir") or "").strip())
+        if d is None:
+            self._json({"error": "目录不存在或不在工程内"}, 404)
+            return
+        try:
+            from engine import reviewer as RV
+            rec = RV.review(d, scope=str(data.get("scope") or ""),
+                            use_llm=bool(data.get("use_llm", True)))
+            self._json(rec)
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": f"审查失败：{type(e).__name__}: {e}"}, 500)
+
+    def _post_goal_new(self):
+        """为一个产物目录建目标：把「这版论文做到可交付」变成可跨轮追踪的对象。"""
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            data = {}
+        d = self._safe_dir(str(data.get("dir") or "").strip())
+        if d is None:
+            self._json({"error": "目录不存在或不在工程内"}, 404)
+            return
+        from engine import goal as GL
+        obj = str(data.get("objective") or "").strip() or \
+            f"把 {d.name} 这版论文做到可交付：闸门无 fail、审查无 error、正文数字全部可追溯"
+        g = GL.create(obj, session_id=str(data.get("session_id") or ""),
+                      criteria=data.get("criteria") or [
+                          "闸门报告判定可交付",
+                          "审查官没有 error 级发现",
+                          "正文每个小数都能在实验产物里找到",
+                      ],
+                      max_auto_turns=int(data.get("max_auto_turns") or 5))
+        g["out_dir"] = str(d)
+        GL._save(g)
+        self._json({"goal": g, "summary": GL.summary(g)})
+
+    def _post_session(self):
+        """协作会话 API：new / send / plan / approve / revise。
+
+        批准后才启动流水线——这是「计划即编辑边界」的落点。
+        """
+        from engine import assistant as AS
+
+        action = self.path.rsplit("/", 1)[-1]
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            data = {}
+        sid = str(data.get("id") or "").strip()
+
+        if action == "new":
+            self._json(AS.create(str(data.get("topic") or "").strip()))
+            return
+        if action == "send":
+            msg = str(data.get("message") or "").strip()
+            if not msg:
+                self._json({"error": "消息不能为空"}, 400)
+                return
+            self._json(AS.send(sid, msg))
+            return
+        if action == "plan":
+            self._json(AS.build_plan(sid))
+            return
+        if action == "revise":
+            ins = str(data.get("instruction") or "").strip()
+            if not ins:
+                self._json({"error": "修改意见不能为空"}, 400)
+                return
+            self._json(AS.revise(sid, ins))
+            return
+        if action == "approve":
+            r = AS.approve(sid, str(data.get("note") or ""))
+            if r.get("error"):
+                self._json(r, 400)
+                return
+            # 批准后真正启动流水线。用计划里的目标/数据/方法/指标拼成 topic，
+            # 走现有 run_pipeline——执行逻辑完全复用，不另起炉灶。
+            plan = r.get("plan") or {}
+            bits = [str(plan.get("objective") or "").strip()]
+            methods = plan.get("methods") or []
+            if methods:
+                bits.append("比较方法：" + "、".join(str(x) for x in methods))
+            if plan.get("metric"):
+                bits.append("主指标：" + str(plan["metric"]))
+            topic = "；".join(b for b in bits if b)[:500] or "研究任务"
+            tid = _next_id()
+            out = ROOT / "out" / "_sessions" / sid / "run"
+            with _lock:
+                TASKS[tid] = {"status": "running", "log": [], "out_dir": str(out), "proc": None}
+            # 会话目录不在 _safe_dir 白名单里，run_pipeline 直接收 Path，可绕过该校验
+            provider = {}
+            try:
+                base, model, extra, style = _provider_config(data)
+                provider = {"base_url": base, "model": model,
+                            "extra_body": extra, "param_style": style}
+            except ValueError as e:
+                provider = {}
+            # 数据集必须用规范化后的键（iris / wine / 文件路径），
+            # 不能把计划里那句自然语言「sklearn 内置 iris 数据集（150 样本）」直接当数据集名。
+            dataset_key = str(plan.get("dataset_key") or "").strip() \
+                or AS.normalize_dataset(plan.get("data") or "")
+            threading.Thread(
+                target=run_pipeline,
+                args=(tid, "plan", topic, dataset_key, 1, out,
+                      str(data.get("api_key") or "").strip() or None,
+                      None, None, "", "", "method_comparison", None,
+                      provider.get("base_url"), provider.get("model"),
+                      provider.get("extra_body"), provider.get("param_style")),
+                daemon=True,
+            ).start()
+            self._json({"state": "running", "task_id": tid, "plan": plan,
+                        "message": "计划已批准，流水线已启动"})
+            return
+        self._json({"error": f"未知会话操作：{action}"}, 404)
+
     def do_POST(self):
+        # 协作会话：先聊需求 → 出计划 → 人批准 → 才跑流水线
+        if self.path.startswith("/api/session/"):
+            self._post_session()
+            return
+        # 审查官：跑一次带模型的完整审查（慢，要十几秒到一两分钟）
+        if self.path == "/api/review/run":
+            self._post_review_run()
+            return
+        if self.path == "/api/goal/new":
+            self._post_goal_new()
+            return
         if self.path == "/api/lit-choices":
             self._post_lit_choices()
             return
