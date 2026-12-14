@@ -2180,6 +2180,39 @@ class TestOutputCap(unittest.TestCase):
                 L.chat_text("p", max_tokens=2600)
         self.assertGreater(max(seen), 2600, "默认路径不该被误封顶")
 
+    def test_measured_speed_beats_fixed_floor(self):
+        """测过单批耗时后按实测判断，而不是继续套固定下限。
+
+        实测碰到过：单批 10s、剩余 22s，固定 25s 下限把它判成「来不及」，
+        剩下的候选就这么退回了关键词判断。
+        """
+        import pathlib
+        import tempfile
+        import agents.literature_gather_agent as G
+
+        clock = {"t": 1000.0}
+        calls = []
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_chat_json(prompt, **kw):
+            calls.append(clock["t"])
+            clock["t"] += 10.0        # 每批固定花 10 秒
+            return {"verdicts": []}
+
+        papers = [{"id": f"p{i}", "title": "t", "abstract": "x"} for i in range(40)]
+        with patch.object(G.LLM, "chat_json", fake_chat_json), \
+             patch.object(G.LLM, "FACT_FIRST_SYSTEM", "sys", create=True), \
+             patch.object(G.time, "time", fake_time), \
+             patch("builtins.print"):
+            with tempfile.TemporaryDirectory() as td:
+                # 截止给 32 秒：第一批后剩 22 秒，实测单批 10 秒 → 应当再开一批
+                G._lm_read_screen("选题", papers, pathlib.Path(td), batch=8,
+                                  max_calls=9, deadline=1032.0)
+        self.assertEqual(len(calls), 2,
+                         f"实测单批 10s、剩 22s 只开了 {len(calls)} 批，固定下限仍在误判")
+
     def test_read_screen_passes_output_cap(self):
         import time
         import pathlib

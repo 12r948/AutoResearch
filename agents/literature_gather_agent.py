@@ -326,8 +326,9 @@ def _lm_read_screen(topic: str, pool: list[dict], out_dir: Path,
         _left = (deadline - time.time()) if deadline else float("inf")
         # 剩余时间连一批都读不完就别开：一次调用最坏要 90s（推理模型的思考时间），
         # 只剩十几秒还发出去，只会把总时长拖过预算，一篇也读不回来。
-        # 有实测耗时后按实测的 1.2 倍要时间，比拍一个固定下限更贴近真实代价。
-        _need = max(_MIN_READ_SEC, slowest * 1.2)
+        # 没测过就按固定下限保守估；测过之后以实测为基准——固定下限会把
+        # 「实测单批 10 秒、还剩 22 秒」也误判成来不及，白扔一段预算。
+        _need = max(12.0, slowest * 1.3) if slowest else _MIN_READ_SEC
         if _left < _need:
             print(f"[GatherAgent] 阅读预算只剩 {max(0, _left):.0f}s（单批实测最长 {slowest:.0f}s），"
                   f"停止逐篇阅读；已读 {len(cache)} 篇，其余 {len(todo)} 篇退回关键词判断"
