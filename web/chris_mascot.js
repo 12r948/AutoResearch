@@ -4,7 +4,8 @@
 if(document.getElementById('chris-root'))return;
 const scriptURL=new URL(document.currentScript.src);
 const service=scriptURL.origin;
-const TOKEN='__CHRIS_TOKEN__';
+const apiBase=document.currentScript.dataset.apiPrefix||'/api/';
+let TOKEN='__CHRIS_TOKEN__';
 const css=document.createElement('link');css.rel='stylesheet';css.href=new URL('/chris_mascot.css',service);document.head.append(css);
 const root=document.createElement('div');root.id='chris-root';root.dataset.open='false';
 root.innerHTML=`
@@ -48,16 +49,25 @@ const dialog=$('dialog');
 let papers=new Map(),removed=new Set(),currentJob=null,loadedOut='',statusLoading=false,manualDirectory=false;
 function out(){return $('outDir').value.trim()||'out_chris'}
 function say(text,who='chris'){const d=document.createElement('div');d.className='msg '+who;d.textContent=text;$('messages').append(d);$('messages').scrollTop=$('messages').scrollHeight}
-function setStatus(s){$('status').textContent=s;const kind=/失败|需要处理|无法|无效|Failed|fetch/.test(s)?'failed':/处理中|连接中/.test(s)?'running':'done';$('pill').className='status-pill '+kind}
+function setStatus(s){$('status').textContent=s;const kind=/未连接|失败|需要处理|无法|无效|Failed|fetch/.test(s)?'failed':/处理中|连接中/.test(s)?'running':'done';$('pill').className='status-pill '+kind}
 function escapeHtml(s){const d=document.createElement('div');d.textContent=String(s);return d.innerHTML}
-async function get(path){const r=await fetch(new URL(path,service));const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x}
-async function post(path,data){const r=await fetch(new URL(path,service),{method:'POST',headers:{'Content-Type':'application/json','X-Chris-Token':TOKEN},body:JSON.stringify({...data,out_dir:out()})});const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x}
+function apiPath(path){return apiBase+path.replace(/^\/api\//,'')}
+async function get(path){const r=await fetch(new URL(apiPath(path),service));const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x}
+async function post(path,data){
+  if(TOKEN.startsWith('__')){
+    const script=await fetch(new URL('/chris_mascot.js',service),{cache:'no-store'}).then(r=>r.text());
+    const token=script.match(/(?:const|let) TOKEN='([^']+)'/)?.[1];
+    if(!token||token.startsWith('__'))throw Error('Chris 未连接');
+    TOKEN=token;
+  }
+  const r=await fetch(new URL(apiPath(path),service),{method:'POST',headers:{'Content-Type':'application/json','X-Chris-Token':TOKEN},body:JSON.stringify({...data,out_dir:out()})});const x=await r.json();if(!r.ok)throw Error(x.error||'请求失败');return x
+}
 function syncContext(){
   const hostTopic=document.getElementById('topic');
   if(hostTopic&&document.activeElement!==$('topic')&&hostTopic.value.trim())$('topic').value=hostTopic.value.trim();
   if(!manualDirectory&&!currentJob){
-    const directory=(typeof state!=='undefined'&&state.dir)||document.getElementById('openDir')?.value.trim()||new URLSearchParams(location.search).get('dir');
-    if(directory&&directory!==out()){$('outDir').value=directory;load(true)}
+    const directory=window.state?.dir||document.getElementById('openDir')?.value.trim()||new URLSearchParams(location.search).get('dir');
+    if(directory&&directory!==out()){$('outDir').value=directory;say('已同步到自动研究结果：'+directory);load(true)}
   }
 }
 function toggle(force){
@@ -124,7 +134,7 @@ async function load(reset=false){
     $('delivery').textContent=x.current+' '+(x.delivery.hint||'');$('undo').disabled=!x.can_undo;
     if(!$('artifact').options.length)for(const a of x.artifacts){const option=document.createElement('option');option.value=a.file;option.textContent=a.file;$('artifact').append(option)}
     if(!currentJob)setStatus('已连接');
-  }catch(e){setStatus('连接失败');$('delivery').textContent='Chris 服务未连接，请启动 python web/lit_chat.py。'}finally{statusLoading=false}
+  }catch(e){setStatus('Chris 未连接');$('delivery').textContent='Chris 未连接，请启动 python web/lit_chat.py。'}finally{statusLoading=false}
 }
 root.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{root.querySelectorAll('[data-tab]').forEach(x=>x.classList.remove('active'));b.classList.add('active');['search','paste','bib'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==b.dataset.tab))});
 $('search').onclick=()=>start('/api/search',{query:$('query').value,max_results:$('maxResults').value},'Chris 正在整理英文检索词并抓取 arXiv。');
@@ -155,8 +165,8 @@ $('chatForm').onsubmit=e=>{
   else start('/api/edit',{stage:'auto',request:q,section:$('section').value,paragraph:$('paragraph').value,exact:$('exact').value},'Chris 正在识别要修改的阶段与位置。');
 };
 $('readArtifact').onclick=async()=>{try{const x=await get('/api/artifact?out_dir='+encodeURIComponent(out())+'&file='+encodeURIComponent($('artifact').value));$('artifactText').textContent=x.text||'该产物尚未生成。'}catch(e){say(e.message)}};
-$('load').onclick=()=>load(true);$('outDir').onchange=()=>{manualDirectory=true;load(true)};load(true);
-setInterval(()=>{if(root.dataset.open==='true'){syncContext();load(false);avoidObstacles()}},3000);
+$('load').onclick=()=>load(true);$('outDir').oninput=()=>{manualDirectory=true};$('outDir').onchange=()=>load(true);syncContext();load(true);
+setInterval(()=>{syncContext();if(!currentJob)load(false);if(root.dataset.open==='true')avoidObstacles()},3000);
 if(new URLSearchParams(location.search).get('chris')==='open')toggle(true);
 
 })();

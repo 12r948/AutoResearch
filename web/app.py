@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 import urllib.parse
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -132,6 +133,12 @@ def run_pipeline(task_id: str, mode: str, topic: str, dataset: str, rounds: int,
     # 仅注入本次运行所需环境变量；各模块的 .env 加载一律用 setdefault，
     # 因此这里给的值优先于 .env，能干净地切到任意 OpenAI 兼容端点。
     env = os.environ.copy()
+    # Windows pipe output otherwise uses the locale (often GBK), while the
+    # parent decodes UTF-8. Keep this explicit even if the host overrides it.
+    env["PYTHONIOENCODING"] = "utf-8"
+    # Internal Python subprocess readers also use locale defaults. UTF-8 mode
+    # keeps the entire process tree consistent, not only stdout at this layer.
+    env["PYTHONUTF8"] = "1"
     if api_key:
         env["OPENAI_API_KEY"] = api_key
         if base_url:
@@ -147,26 +154,42 @@ def run_pipeline(task_id: str, mode: str, topic: str, dataset: str, rounds: int,
         else:
             env.pop("LLM_PARAM_STYLE", None)
 
+    proc = None
     try:
         proc = subprocess.Popen(
             cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", bufsize=1, env=env,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
         )
         with _lock:
             TASKS[task_id]["proc"] = proc
+        encoding_warning = False
         for line in proc.stdout:
             with _lock:
+                if "\ufffd" in line and not encoding_warning:
+                    TASKS[task_id]["log"].append("[server] 警告：子进程日志含非 UTF-8 字节，已用 � 标记；原始产物不受日志解码影响。")
+                    encoding_warning = True
                 TASKS[task_id]["log"].append(line.rstrip("\n"))
         proc.wait()
         with _lock:
             TASKS[task_id]["status"] = "done" if proc.returncode == 0 else "failed"
             TASKS[task_id]["returncode"] = proc.returncode
     except Exception as e:  # noqa: BLE001
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
         with _lock:
             TASKS[task_id]["status"] = "failed"
             TASKS[task_id]["error"] = str(e)
+            if proc is not None:
+                TASKS[task_id]["returncode"] = proc.returncode
             TASKS[task_id]["log"].append(f"[server] 启动失败：{e}")
     finally:
+        if proc is not None and callable(getattr(proc.stdout, "close", None)):
+            proc.stdout.close()
         with _lock:
             task = TASKS.get(task_id, {})
             sid = task.get("session_id")
@@ -284,6 +307,50 @@ def _provider_config(data: dict) -> tuple[str | None, str | None, str | None, st
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _chris_proxy(self):
+        def send(code, data, ctype):
+            try:
+                self._send(code, data, ctype, {'Cache-Control': 'no-store'})
+            except ConnectionError:
+                pass  # The browser may navigate away while Chris is connecting.
+
+        parsed = urllib.parse.urlsplit(self.path)
+        upstream = parsed.path
+        if upstream.startswith('/api/chris/'):
+            upstream = '/api/' + upstream[len('/api/chris/'):]
+        if parsed.query:
+            upstream += '?' + parsed.query
+        headers = {k: self.headers[k] for k in ('Content-Type', 'X-Chris-Token') if k in self.headers}
+        length = int(self.headers.get('Content-Length', '0'))
+        body = self.rfile.read(length) if length else None
+        conn = None
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', 5078, timeout=3)
+            conn.request(self.command, upstream, body=body, headers=headers)
+            response = conn.getresponse()
+            data = response.read()
+            send(response.status, data, response.getheader('Content-Type', 'application/octet-stream'))
+        except (OSError, http.client.HTTPException):
+            static = {'/chris_mascot.js': ('chris_mascot.js', 'application/javascript; charset=utf-8'),
+                      '/chris_mascot.css': ('chris_mascot.css', 'text/css; charset=utf-8'),
+                      '/mascot.png': ('chris_mascot.png', 'image/png')}
+            if self.command == 'GET' and parsed.path in static:
+                filename, ctype = static[parsed.path]
+                send(200, (ROOT / 'web' / filename).read_bytes(), ctype)
+            else:
+                send(503, json.dumps({'error': 'Chris 未连接'}, ensure_ascii=False).encode('utf-8'),
+                     'application/json; charset=utf-8')
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def do_OPTIONS(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ('/chris_mascot.js', '/chris_mascot.css', '/mascot.png') or path.startswith('/api/chris/'):
+            self._chris_proxy()
+        else:
+            self._send(404, b'not found', 'text/plain')
+
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
               extra: dict | None = None):
         self.send_response(code)
@@ -375,6 +442,14 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+
+        if path in ('/chris_mascot.js', '/chris_mascot.css', '/mascot.png') or path.startswith('/api/chris/'):
+            self._chris_proxy()
+            return
+        if path in ('/sidebar.js', '/sidebar.css'):
+            ctype = 'application/javascript' if path.endswith('.js') else 'text/css'
+            self._send(200, (ROOT / 'web' / path[1:]).read_bytes(), ctype + '; charset=utf-8')
+            return
 
         if path == "/" or path == "/index.html":
             html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -709,6 +784,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": f"未知会话操作：{action}"}, 404)
 
     def do_POST(self):
+        if urllib.parse.urlsplit(self.path).path.startswith('/api/chris/'):
+            self._chris_proxy()
+            return
         # 协作会话：先聊需求 → 出计划 → 人批准 → 才跑流水线
         if self.path.startswith("/api/session/"):
             self._post_session()

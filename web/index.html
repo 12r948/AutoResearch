@@ -570,7 +570,6 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
   <div class="app-shell" id="appShell">
     <aside class="sidebar" aria-label="导航">
       <div class="brand-row">
-        <a href="/collab" style="font-size:11px;color:var(--accent,#0f6e56);text-decoration:none;margin-bottom:6px">→ 科研助理 · 先聊后干</a>
         <div class="brand-mark"><svg><use href="#i-paper"/></svg></div>
         <div class="brand-name">Paper<span class="brand-suffix">autoresearch</span></div>
         <button class="icon-button" id="collapseLeft" title="折叠导航" aria-label="折叠导航"><svg><use href="#i-panels"/></svg></button>
@@ -2333,7 +2332,9 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
       // 服务重启导致的「进程已退出」和真正的运行失败要分开说，别让人以为是模型报错
       S.errorText = t.stale
         ? "这次运行被中断了（服务重启或进程被关掉），不是模型报错。日志停在中断处，产物目录里已有的阶段可以打开看，也可以对它继续跑。"
-        : "流水线退出码非 0（" + redact(t.error || t.status) + "）";
+        : (t.returncode == null && t.error
+          ? "读取流水线日志失败，实际退出码未知（" + redact(t.error) + "）"
+          : "流水线退出码非 0（" + redact(t.returncode == null ? t.status : t.returncode) + "）");
       $("#messageColumn").innerHTML = errorBlock(S.errorText);
       bindConv();
       renderTrajectory();
@@ -2870,8 +2871,9 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
     }
     $('#modeSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === S.mode));
   }
-  // Keep the independent Chris companion aware of the active run without changing its files.
+  // Expose only the active automatic research result to Chris.
   window.state = {get dir(){return S.dir;}};
+  document.addEventListener('ar:open-run', e => openRun(e.detail.dir));
   function setTheme(theme) {
     document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
     try { localStorage.setItem('ar.theme', document.documentElement.dataset.theme); } catch (e) {}
@@ -2946,6 +2948,8 @@ html[data-theme="dark"] .chip.ok,html[data-theme="dark"] .version-chip.green,htm
 </script>
 
 
-<script src="http://127.0.0.1:5078/chris_mascot.js"></script>
+<link rel="stylesheet" href="/sidebar.css">
+<script src="/sidebar.js"></script>
+<script src="/chris_mascot.js" data-api-prefix="/api/chris/"></script>
 </body>
 </html>

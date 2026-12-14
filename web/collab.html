@@ -188,13 +188,13 @@
     <div class="brand">科研助理<em>协作台</em></div>
     <span class="statechip idle" id="stateChip">未开始</span>
     <div class="spacer"></div>
-    <a href="/" class="btn ghost">流水线工作台</a>
     <button class="btn ghost" id="newBtn">新建会话</button>
   </div>
 
   <!-- 左栏 -->
   <aside class="sidebar">
-    <div class="sect">会话</div>
+    <div class="sect">工作区</div>
+    <div class="collab-history-search"><input id="collabHistorySearch" placeholder="搜索任务与对话" aria-label="搜索任务与对话"><button id="collabHistoryRefresh" type="button" aria-label="刷新历史" title="刷新历史">↻</button></div>
     <div id="sessList"><div class="empty">还没有会话</div></div>
 
     <div class="sect">目标</div>
@@ -704,5 +704,7 @@ if(params.has("demo")){
   refreshArtifacts();
 }
 </script>
+<link rel="stylesheet" href="/sidebar.css">
+<script src="/sidebar.js"></script>
 </body>
 </html>
